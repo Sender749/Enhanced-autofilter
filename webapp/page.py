@@ -127,12 +127,12 @@ function paintHome(d){
   if (d.hero.length > 1) heroTimer = setInterval(()=>{ if(tab==="home" && !stack.length){ heroIdx=(heroIdx+1)%homeData.hero.length; drawHero(); } }, 6000);
 }
 async function viewHome(){
-  let cached = null; try { cached = JSON.parse(localStorage.getItem("home_v2")); } catch(e){}
+  let cached = null; try { cached = JSON.parse(localStorage.getItem("home_v3")); } catch(e){}
   if (cached) paintHome(cached);
   else app.innerHTML = `<div class="top"><span class="logo">MoviesHub</span></div>${skel()}${skel()}${skel()}`;
   try {
     const d = await api("/api/home");
-    try { localStorage.setItem("home_v2", JSON.stringify(d)); } catch(e){}
+    try { localStorage.setItem("home_v3", JSON.stringify(d)); } catch(e){}
     if (tab === "home" && !stack.length && JSON.stringify(d) !== JSON.stringify(cached)) paintHome(d);
   } catch(e){ if(!cached) app.innerHTML = `<div class="spin">${esc(e.message)}</div>`; }
 }
@@ -258,6 +258,8 @@ document.addEventListener("click", async e => {
 function openBot(bot){
   const url = "https://t.me/" + bot;
   if (tg.openTelegramLink) tg.openTelegramLink(url); else window.open(url, "_blank");
+  // Leave the app so the user lands in the bot chat where the file arrives.
+  setTimeout(() => { try { tg.close && tg.close(); } catch(e){} }, 350);
 }
 function player(l){
   const d = document.createElement("div"); d.className = "pl";

@@ -42,6 +42,8 @@ _GENRES = {
 }
 
 _sync_lock = asyncio.Lock()
+changed: list = []  # callbacks run after a sync that added/updated files (the API uses it to refresh its cache)
+_OVERLAP = 120  # seconds re-read on every sync, so a file saved at the same moment as a sync is never missed
 
 
 def tokens(text: str) -> list:
@@ -110,7 +112,7 @@ async def sync(full: bool = False, batch: int = 1000, rematch: bool = False) -> 
             await titles.update_many({}, {"$set": {"rematch": True}})
         st = await state.find_one({"_id": "sync"}) or {}
         last = 0.0 if full else float(st.get("last_ts") or 0.0)
-        cursor = files.find({"indexed_at": {"$gt": last}}, {
+        cursor = files.find({"indexed_at": {"$gt": max(0.0, last - _OVERLAP) if last else 0.0}}, {
             "caption": 1, "file_name": 1, "file_size": 1, "mime_type": 1, "file_type": 1, "indexed_at": 1,
         }).sort("indexed_at", ASCENDING)
         total, ops, touched, newest = 0, [], set(), last
@@ -145,7 +147,42 @@ async def sync(full: bool = False, batch: int = 1000, rematch: bool = False) -> 
         await state.update_one({"_id": "sync"}, {"$set": {"last_ts": newest, "ran_at": time.time()}}, upsert=True)
         if total:
             logger.info("Web app catalog sync: %s files processed.", total)
+            for cb in changed:
+                try:
+                    cb()
+                except Exception:
+                    logger.warning("catalog change callback failed", exc_info=True)
         return total
+
+
+async def prune() -> int:
+    """Drop catalog entries for files that were deleted from the database. Returns items removed."""
+    live = {d["_id"] async for d in files.find({}, {"_id": 1})}
+    if not live:  # never wipe the catalog because of an empty / unreachable files collection
+        return 0
+    gone, tkeys = [], set()
+    async for d in items.find({}, {"tkey": 1}):
+        if d["_id"] not in live:
+            gone.append(d["_id"])
+            tkeys.add(d["tkey"])
+    if not gone:
+        return 0
+    for i in range(0, len(gone), 1000):
+        await items.delete_many({"_id": {"$in": gone[i:i + 1000]}})
+    tk = list(tkeys)
+    remaining = set(await items.distinct("tkey", {"tkey": {"$in": tk}}))
+    empty = [k for k in tk if k not in remaining]
+    if empty:
+        await titles.delete_many({"_id": {"$in": empty}})
+    if remaining:
+        await _refresh_titles(list(remaining))
+    logger.info("Web app catalog prune: %s deleted files removed.", len(gone))
+    for cb in changed:
+        try:
+            cb()
+        except Exception:
+            pass
+    return len(gone)
 
 
 # ── TMDB enrichment ─────────────────────────────────────────────────────────
@@ -247,11 +284,15 @@ async def enrich_once(limit: int = 40, parallel: int = 8) -> int:
 async def background_loop(interval: int):
     """Sync new files, then enrich pending titles until the queue is empty."""
     await asyncio.sleep(15)
+    cycle = 0
     while True:
         try:
             await sync()
             while await enrich_once():
                 pass
+            cycle += 1
+            if cycle % 15 == 1:  # roughly every 30 minutes (and once right after boot)
+                await prune()
         except Exception:
             logger.exception("Web app catalog loop error")
         await asyncio.sleep(interval)

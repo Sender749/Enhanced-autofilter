@@ -38,7 +38,8 @@ from webapp.parser import print_rank
 
 logger = logging.getLogger(__name__)
 
-NEW_DAYS = 3
+NEW_RELEASE_DAYS = 45   # "NEW" badge: only titles whose real release date (TMDB) is this recent
+LATEST_DAYS = 400       # "Recently added" / hero: only titles released within this many days (this year + last)
 _cache: dict = {}
 _names: dict = {"at": 0, "ids": [], "norm": []}
 _links: dict = {}  # (user, file) -> (time, payload)  so re-taps don't burn quota
@@ -56,19 +57,25 @@ def _user(request):
     return validate_init_data(request.headers.get("X-Init-Data", ""))
 
 
+def _is_new(t: dict) -> bool:
+    """Badge only freshly released titles with a confirmed date, never "whatever was indexed lately"."""
+    rts = t.get("release_ts")
+    return bool(rts and t.get("meta_status") == "ok" and 0 <= time.time() - rts <= NEW_RELEASE_DAYS * 86400)
+
+
 def _card(t: dict) -> dict:
     return {
         "id": t["_id"], "name": t.get("display_name") or t.get("name") or "", "year": t.get("year"),
         "kind": t.get("kind"), "poster": t.get("poster"), "backdrop": t.get("backdrop"),
         "rating": t.get("rating") or None, "quality": (t.get("qualities") or [None])[0],
         "langs": (t.get("langs") or [])[:2],
-        "new": (time.time() - (t.get("last_indexed_at") or 0)) < NEW_DAYS * 86400,
+        "new": _is_new(t),
         "seasons": len(t.get("seasons") or []),
     }
 
 
 _FIELDS = {"name": 1, "display_name": 1, "year": 1, "kind": 1, "poster": 1, "backdrop": 1, "rating": 1,
-           "qualities": 1, "langs": 1, "last_indexed_at": 1, "seasons": 1, "overview": 1, "genres": 1}
+           "qualities": 1, "langs": 1, "last_indexed_at": 1, "release_ts": 1, "meta_status": 1, "seasons": 1, "overview": 1, "genres": 1}
 
 
 async def _rows(query: dict, sort: str, limit: int = 20, skip: int = 0, direction=DESCENDING) -> list:
@@ -80,7 +87,7 @@ def _categories() -> dict:
     """key -> (title, mongo query, sort field). Home rows and their "View all" pages share these,
     so a row and its full list can never disagree."""
     return {
-        "recent": ("Recently added", {}, "last_indexed_at"),
+        "recent": ("Recently added", {"release_ts": {"$gte": time.time() - LATEST_DAYS * 86400}}, "last_indexed_at"),
         "released": ("New releases", {"release_ts": {"$lte": time.time()}, "meta_status": "ok"}, "release_ts"),
         "movies": ("Movies", {"kind": "movie"}, "last_indexed_at"),
         "series": ("Web series", {"kind": "series"}, "last_indexed_at"),
@@ -116,6 +123,30 @@ async def _cached(key: str, ttl: int, fn):
     return val
 
 
+_last_kick = 0.0
+
+
+def _kick_sync():
+    """Every app open nudges a catalog sync (at most once a minute), so new files show up even
+    if the background timer is slow. The sync lock keeps runs from overlapping."""
+    global _last_kick
+    if time.time() - _last_kick < 60:
+        return
+    _last_kick = time.time()
+    from webapp.catalog import sync
+    asyncio.create_task(sync())
+
+
+def _mark_stale():
+    """After the catalog changed, serve the cached home instantly but refresh it in the background."""
+    for k, (_, v) in list(_cache.items()):
+        _cache[k] = (0, v)
+
+
+from webapp import catalog as _catalog  # noqa: E402
+_catalog.changed.append(_mark_stale)
+
+
 async def warm_loop():
     """Keeps the home page ready so the app opens instantly."""
     await asyncio.sleep(20)
@@ -137,7 +168,8 @@ async def page(_request):
 
 async def _home_data():
     cats = _categories()
-    hero_q = titles.find({"meta_status": "ok", "backdrop": {"$ne": None}}, _FIELDS).sort("last_indexed_at", DESCENDING).limit(6)
+    hero_q = titles.find({"meta_status": "ok", "backdrop": {"$ne": None},
+                          "release_ts": {"$gte": time.time() - LATEST_DAYS * 86400}}, _FIELDS).sort("last_indexed_at", DESCENDING).limit(6)
 
     async def hero_rows():
         return [{**_card(t), "overview": t.get("overview"), "genres": t.get("genres")} async for t in hero_q]
@@ -195,6 +227,7 @@ async def category(request):
 async def home(request):
     if not _user(request):
         return _json({"error": "auth"}, 401)
+    _kick_sync()
     return _json(await _cached("home", 90, _home_data))
 
 
@@ -211,6 +244,7 @@ async def _load_names():
 async def search(request):
     if not _user(request):
         return _json({"error": "auth"}, 401)
+    _kick_sync()
     q = request.query.get("q", "").strip()
     kind, lang = request.query.get("type"), request.query.get("lang")
     year, quality = request.query.get("year"), request.query.get("quality")
@@ -402,7 +436,7 @@ async def send_dm(request):
         return _json({"error": "bad file"}, 400)
     from plugins.deliver import deliver_file
     task = asyncio.create_task(deliver_file(temp.BOT, user["id"], file_id))
-    done, _ = await asyncio.wait({task}, timeout=4)  # usually delivered within a second or two
+    done, _ = await asyncio.wait({task}, timeout=3)  # usually delivered within a second or two
     if task in done and task.exception():
         logger.warning("webapp send failed: %s", task.exception())
         return _json({"error": "Couldn't send the file. Open the bot and press Start, then try again."}, 500)

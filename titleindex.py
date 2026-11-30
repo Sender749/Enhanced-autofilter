@@ -51,7 +51,15 @@ def tokens(text: str) -> list:
     return _WORD_RE.findall(_APOS_RE.sub("", (text or "").lower()))
 
 
+_NUMBER_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
+                 "eight": "8", "nine": "9", "ten": "10", "eleven": "11", "twelve": "12", "thirteen": "13",
+                 "fourteen": "14", "fifteen": "15", "sixteen": "16", "seventeen": "17", "eighteen": "18",
+                 "nineteen": "19", "twenty": "20", "thirty": "30", "forty": "40", "fifty": "50",
+                 "sixty": "60", "seventy": "70", "eighty": "80", "ninety": "90", "hundred": "100"}
+
+
 def gentle(word: str) -> str:
+    word = _NUMBER_WORDS.get(word.lower(), word)   # "Part One" = "Part 1"
     w = word.lower().replace("ph", "f").replace("w", "v").replace("q", "k")
     w = w.replace("ee", "i").replace("oo", "u")
     return re.sub(r"(.)\1+", r"\1", w)
@@ -166,7 +174,7 @@ def _assemble(titles: dict) -> dict:
         key=lambda kv: -titles[kv[0]]["n"],
     )
     return {"groups": groups, "inv_g": inv_g, "inv_s": inv_s, "first_g": first_g, "first_s": first_s,
-            "cache": cache, "titles": len(titles)}
+            "by_gt": {g.gt: i for i, g in enumerate(groups)}, "cache": cache, "titles": len(titles)}
 
 
 async def _build():
@@ -265,6 +273,31 @@ def _match(index: dict, q: tuple, level: str) -> list:
     if any(t <= 2 for t, _ in out):
         out = [(t, g) for t, g in out if t <= 2]
     return sorted(out, key=lambda tg: (tg[0], -tg[1].n))
+
+
+def _inside(index: dict, toks: list) -> list:
+    """The query holds a whole title plus extra words — a cast name, a channel name, "group",
+    "will smith": "i am legend will smith" -> "I Am Legend", "tvf cubicles" -> "Cubicles". Longest
+    title that sits inside the query wins. Tier 4 = "least certain" (shown as buttons, never
+    delivered automatically)."""
+    q = tuple(gentle(t) for t in toks)
+    n = len(q)
+    by_gt, groups = index["by_gt"], index["groups"]
+    for length in range(n - 1, 0, -1):          # longest windows first
+        if n - length > 4:                       # at most 4 extra words around the title
+            break
+        hits = {}
+        for i in range(0, n - length + 1):
+            window = q[i:i + length]
+            letters = sum(len(x) for x in window)
+            if not ((length >= 2 and letters >= 5) or (length == 1 and letters >= 7)):
+                continue
+            gi = by_gt.get(window)
+            if gi is not None:
+                hits[gi] = groups[gi]
+        if hits:
+            return sorted(((4, g) for g in hits.values()), key=lambda tg: -tg[1].n)
+    return []
 
 
 async def title_groups(query: str) -> list:
@@ -406,6 +439,22 @@ def merge_similar(buttons: list) -> list:
             out.append(dict(b))
         else:
             _merge_into(target, b)
+    return out
+
+
+async def inside_buttons(query: str) -> list:
+    """Buttons for a title that sits INSIDE the query plus extra words ("i am legend will smith",
+    "tvf cubicles"). Tried only after exact, phrase and typo matching found nothing."""
+    await ensure_index()
+    if not _INDEX:
+        return []
+    title = clean_title(parse_query(query)[0]) or query
+    toks = tokens(title)
+    if len(toks) < 2:
+        return []
+    out = []
+    for tier, group in _inside(_INDEX, toks)[:MAX_TITLES_RETURNED]:
+        out.extend(group_buttons(tier, group))
     return out
 
 

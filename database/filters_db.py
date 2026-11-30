@@ -5,6 +5,7 @@ import time
 import unicodedata
 from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError
+import episodes as _eps
 from config import COLLECTION_NAME
 from database.client import db
 
@@ -264,34 +265,20 @@ def _doc_text(doc: dict) -> str:
 
 
 def _season_of(text: str) -> int:
-    m = _SE_PATTERN.search(text)
-    if m:
-        return int(m.group(1))
-    m = _SEASON_PATTERN.search(text)
-    if m:
-        return int(next(g for g in m.groups() if g))
-    return 0
+    return _eps.parse(text).season
 
 
 def _episode_range_of(text: str):
-    """(first, last) for a combined-episodes file (E01-04, S01E05T08, Ep.01-05), else None."""
-    for pat in _RANGE_PATTERNS:
-        m = pat.search(text)
-        if m:
-            a, b = int(m.group(1)), int(m.group(2))
-            if b > a:
-                return a, b
+    """(first, last) for a combined-episodes file (E01-04, E01 04, E01-E04, S01E05T08 ...), else None."""
+    info = _eps.parse(text)
+    if info.a and info.b > info.a:
+        return info.a, info.b
     return None
 
 
 def _episode_of(text: str) -> int:
-    m = _SE_PATTERN.search(text)
-    if m:
-        return int(m.group(2))
-    m = _EPISODE_PATTERN.search(text)
-    if m:
-        return int(m.group(1))
-    return 0
+    """The episode number of a SINGLE-episode file; for a combined file its first episode; else 0."""
+    return _eps.parse(text).a
 
 
 def _year_of(text: str) -> str:
@@ -344,7 +331,8 @@ def _order_key(doc: dict) -> tuple:
     files. Every episode keeps its qualities together, best first (1080p, 720p, 480p).
     Movies: newest year first, qualities together, best first. Movies come before series."""
     text = _doc_text(doc)
-    season, episode, rng = _season_of(text), _episode_of(text), _episode_range_of(text)
+    info = _eps.parse(text)
+    season, episode, rng = info.season, info.a, _episode_range_of(text)
     res, src = _resolution_value(text), _source_rank(text)
     if season or episode or rng:
         if rng:
@@ -822,15 +810,27 @@ def extract_meta(results: list) -> dict:
     seasons, episodes, years = set(), set(), set()
     languages = set()
     qualities: dict = {}  # code -> label
+    by_season: dict = {}  # season -> {"singles": set, "ranges": set, "pack": bool}
 
     for doc in results:
         text = _doc_text(doc)
-        season = _season_of(text)
+        info = _eps.parse(text)
+        season = info.season
         if season:
             seasons.add(season)
-        episode = _episode_of(text)
-        if episode:
-            episodes.add(episode)
+        for covered in info.seasons:
+            seasons.add(covered)
+        kind = _eps.kind(info)
+        slot = by_season.setdefault(season, {"singles": set(), "ranges": set(), "pack": False})
+        if kind == "single":
+            episodes.add(info.a)
+            slot["singles"].add(info.a)
+        elif kind == "range":
+            slot["ranges"].add((info.a, info.b))
+        elif info.pack in ("complete", "combined", "season"):
+            slot["pack"] = True
+            for covered in info.seasons:
+                by_season.setdefault(covered, {"singles": set(), "ranges": set(), "pack": False})["pack"] = True
         year = _year_of(text)
         if year:
             years.add(year)
@@ -845,10 +845,28 @@ def extract_meta(results: list) -> dict:
     return {
         "seasons": sorted(seasons),
         "episodes": sorted(episodes),
+        # per season: {"singles": [1, 2, 3], "ranges": [(1, 4), (5, 8)], "pack": True when a
+        # complete-season / combined pack exists} — the Episode menu is built from this
+        "by_season": {sn: {"singles": sorted(v["singles"]), "ranges": sorted(v["ranges"]), "pack": v["pack"]}
+                      for sn, v in by_season.items()},
         "years": sorted(years, reverse=True),
         "languages": sorted(languages),
         "qualities": ordered_qualities,
     }
+
+
+def _episode_filter_ok(info, season, episode) -> bool:
+    """Episode filter values:  "3"      episode 3 — its single files, the combined files that
+                                        contain it and the complete-season packs
+                               "r1-4"   exactly the combined files E01-E04
+                               "c"      the complete-season / combined packs"""
+    e = str(episode)
+    if e == "c":
+        return info.pack in ("complete", "combined", "season") and (not season or _eps.covers_season(info, int(season)))
+    if e.startswith("r"):
+        a, _, b = e[1:].partition("-")
+        return info.a == int(a) and info.b == int(b)
+    return _eps.episode_rank(info, int(season or 0), int(e)) is not None
 
 
 def apply_filters(results: list, filters: dict) -> list:
@@ -867,9 +885,10 @@ def apply_filters(results: list, filters: dict) -> list:
     out = []
     for doc in results:
         text = _doc_text(doc)
-        if season and _season_of(text) != int(season):
+        info = _eps.parse(text) if (season or episode) else None
+        if season and not _eps.covers_season(info, int(season)):
             continue
-        if episode and _episode_of(text) != int(episode):
+        if episode and not _episode_filter_ok(info, season, episode):
             continue
         if year and _year_of(text) != str(year):
             continue
@@ -883,6 +902,97 @@ def apply_filters(results: list, filters: dict) -> list:
             continue
         out.append(doc)
     return out
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# RANKING — what the user asked for first, everything else below it
+# ══════════════════════════════════════════════════════════════════════════════
+
+_COMPLETE_WORDS_RE = re.compile(r"\b(?:complete[d]?|full\s+(?:season|series)|all\s+episodes?|combined)\b", re.IGNORECASE)
+
+
+def want_of(tags: dict, query: str = "") -> dict:
+    """The tags a search asked for. "complete season" / "all episodes" / "combined" in the
+    query without an episode number means the complete-season packs."""
+    want = {k: v for k, v in tags.items() if v}
+    if not want.get("episode") and want.get("season") and _COMPLETE_WORDS_RE.search(query or ""):
+        want["episode"] = "c"
+    return want
+
+
+def _doc_flags(doc: dict, want: dict) -> tuple:
+    text = _doc_text(doc)
+    info = _eps.parse(text)
+    season, episode = want.get("season"), want.get("episode")
+    s_ok = not season or _eps.covers_season(info, int(season))
+    e_rank = 0
+    if episode:
+        if not s_ok:
+            e_rank = None
+        elif str(episode) == "c" or str(episode).startswith("r"):
+            e_rank = 0 if _episode_filter_ok(info, season, episode) else None
+        else:
+            e_rank = _eps.episode_rank(info, int(season or 0), int(episode))
+    l_ok = not want.get("language") or _language_matches(text, want["language"])
+    r_ok = not want.get("resolution") or _resolution_matches(text, want["resolution"])
+    src_ok = not want.get("source") or _source_matches(text, want["source"])
+    y_ok = not want.get("year") or _year_of(text) == str(want["year"])
+    return s_ok, e_rank, l_ok, r_ok, src_ok, y_ok
+
+
+def rank_by_want(results: list, want: dict) -> tuple:
+    """(ordered results, how many match EVERYTHING that was asked). The matching files come
+    first — single-episode files, then combined files that contain the episode, then complete
+    packs. Below them: the rest of the same season, then other seasons, each in the normal
+    display order. With nothing asked, the order is untouched."""
+    if not want:
+        return list(results), len(results)
+    scored = []
+    for doc in results:
+        s_ok, e_rank, l_ok, r_ok, src_ok, y_ok = _doc_flags(doc, want)
+        full = s_ok and e_rank is not None and l_ok and r_ok and src_ok and y_ok
+        penalty = (0 if full else 1, 0 if s_ok else 1, 3 if e_rank is None else e_rank,
+                   0 if l_ok else 1, 0 if r_ok else 1, 0 if src_ok else 1, 0 if y_ok else 1)
+        scored.append((penalty, _order_key(doc), doc, full))
+    scored.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in scored], sum(1 for t in scored if t[3])
+
+
+def explain_gap(results: list, want: dict) -> dict | None:
+    """Why part of a request cannot be met, in a form search.py turns into a short message.
+         {"kind": "combined_only"}   the episode only exists inside combined / complete files
+         {"kind": "episode_missing"} no file for that season + episode at all
+         {"kind": "missing", "dims": [...], "available": {...}}  e.g. no Hindi for that episode
+         {"kind": "combo_missing"}   each tag exists, never together
+       None when everything asked for is available as asked."""
+    flags = [(_doc_flags(d, want), d) for d in results]
+    full = [(f, d) for f, d in flags if f[0] and f[1] is not None and f[2] and f[3] and f[4] and f[5]]
+    if full:
+        if want.get("episode") and str(want["episode"]).isdigit() and not any(f[1] == 0 for f, _ in full):
+            ranges = sorted({(i.a, i.b) for i in (_eps.parse(_doc_text(d)) for _, d in full) if i.a and i.b > i.a})
+            return {"kind": "combined_only", "ranges": ranges[:4],
+                    "pack": any(f[1] == 2 for f, _ in full)}
+        return None
+    base = [(f, d) for f, d in flags if f[0] and f[1] is not None]
+    if not base:
+        return {"kind": "episode_missing"}
+    dims, available = [], {}
+    texts = [_doc_text(d) for _, d in base]
+    checks = (("language", 2, lambda t: _languages_of(t)), ("resolution", 3, None), ("source", 4, None), ("year", 5, None))
+    for dim, idx, lister in checks:
+        if not want.get(dim):
+            continue
+        if not any(f[idx] for f, _ in base):
+            dims.append(dim)
+            if dim == "language":
+                available["language"] = sorted({l for t in texts for l in _languages_of(t)})
+            elif dim == "year":
+                available["year"] = sorted({_year_of(t) for t in texts if _year_of(t)})
+            else:
+                available[dim] = sorted({label for t in texts for label in [_quality_of(t)[1]] if label})
+    if dims:
+        return {"kind": "missing", "dims": dims, "available": available}
+    return {"kind": "combo_missing"}
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -904,6 +1014,33 @@ _CANDIDATE_FETCH = 3000   # how many word-index matches to pull before the
 _TRAILING_SE_RE = re.compile(
     r"^(?P<title>.*\S)\s+S(?P<season>\d{1,2})E(?P<episode>\d{1,3})\s*$", re.IGNORECASE,
 )
+# "s01 e03", "s1 ep3", "s01-e03", "season 1 episode 3", "season 1 ep 03" — the way people really type it
+_TRAILING_SE2_RE = re.compile(
+    r"^(?P<title>.*\S)\s+S(?:eason)?[\s._-]*(?P<season>\d{1,2})[\s._,-]*(?:Episode|Ep|E)[\s._-]*(?P<episode>\d{1,3})\s*$",
+    re.IGNORECASE,
+)
+_TRAILING_X_RE = re.compile(r"^(?P<title>.*\S)\s+(?P<season>\d{1,2})x(?P<episode>\d{1,3})\s*$", re.IGNORECASE)
+_TRAILING_EP_SEASON_RE = re.compile(
+    r"^(?P<title>.*\S)\s+(?:Episode|Ep)\.?\s*(?P<episode>\d{1,3})[\s,._-]+(?:of\s+)?S(?:eason)?[\s._-]*(?P<season>\d{1,2})\s*$",
+    re.IGNORECASE,
+)
+# "ep 1 to 10", "episodes 1-10": a range request — dropped (the season is read next)
+_TRAILING_EPRANGE_RE = re.compile(
+    r"^(?P<title>.*\S)\s+(?:Episodes?|Eps?)\.?\s*\d{1,3}\s*(?:to|-|&)\s*\d{1,3}\s*$", re.IGNORECASE,
+)
+_SMALL_CAPS = {"ᴀ": "a", "ʙ": "b", "ᴄ": "c", "ᴅ": "d", "ᴇ": "e", "ꜰ": "f", "ɢ": "g", "ʜ": "h", "ɪ": "i",
+               "ᴊ": "j", "ᴋ": "k", "ʟ": "l", "ᴍ": "m", "ɴ": "n", "ᴏ": "o", "ᴘ": "p", "ǫ": "q", "ʀ": "r",
+               "ꜱ": "s", "ᴛ": "t", "ᴜ": "u", "ᴠ": "v", "ᴡ": "w", "ʏ": "y", "ᴢ": "z"}
+
+
+def normalize_query(text: str) -> str:
+    """Fancy-font letters become plain ones: "𝓖𝓪𝓶𝓮 𝓸𝓯 𝓽𝓱𝓻𝓸𝓷𝓮𝓼" and small-caps "ɢᴀᴍᴇ ᴏꜰ ᴛʜʀᴏɴᴇꜱ"
+    both search as "Game of thrones". (Fullwidth letters and ligatures too.)"""
+    t = unicodedata.normalize("NFKC", text or "")
+    return "".join(_SMALL_CAPS.get(c, c) for c in t).strip()
+
+
+_TRAILING_SEASON_SPACED_RE = re.compile(r"^(?P<title>.*\S)\s+S\s+(?P<season1>\d{1,2})\s*$", re.IGNORECASE)  # "bloodhounds s 02"
 _TRAILING_SEASON_RE = re.compile(
     r"^(?P<title>.*\S)\s+(?:S(?P<season1>\d{1,2})|Season[\s._-]*(?P<season2>\d{1,2}))\s*$", re.IGNORECASE,
 )
@@ -914,14 +1051,17 @@ _NUMBER_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
                  "eight": 8, "nine": 9, "ten": 10}
 _TRAILING_SEASON_WORD_RE = re.compile(
     r"^(?P<title>.*\S)\s+(?:"
-    r"(?:(?P<ord_n>\d{1,2})(?:st|nd|rd|th)|(?P<ord_w>" + "|".join(_ORDINAL_WORDS) + r"))[\s._-]*Season"
+    r"(?:(?P<ord_n>\d{1,2})(?:st|nd|rd|th)?|(?P<ord_w>" + "|".join(_ORDINAL_WORDS) + r"))[\s._-]*Season"
     r"|Season[\s._-]*(?P<num_w>" + "|".join(_NUMBER_WORDS) + r")"
     r")\s*$", re.IGNORECASE,
 )
 # Words people add after the title that are not part of it ("... season 2 full episodes").
 _TRAILING_FILLER_RE = re.compile(
-    r"^(?P<title>.*?\S)\s+(?:(?:full|complete|all)\s+(?:episodes?|seasons?|series)|episodes)\s*$", re.IGNORECASE,
+    r"^(?P<title>.*?\S)\s+(?:(?:full|complete|all)\s+(?:episodes?|seasons?|series)|episodes|"
+    r"complete[d]?|\d{1,3}\s+episodes?)\s*$", re.IGNORECASE,
 )
+# "in" left over after the language was peeled: "... season 1 in hindi"
+_TRAILING_IN_RE = re.compile(r"^(?P<title>.*\S)\s+in\s*$", re.IGNORECASE)
 _TRAILING_EPISODE_RE = re.compile(
     r"^(?P<title>.*\S)\s+(?:Episode|Ep)\.?\s*(?P<episode>\d{1,3})\s*$", re.IGNORECASE,
 )
@@ -940,21 +1080,28 @@ _ALL_LANG_ALIASES = sorted(
     {alias for aliases in _LANGUAGE_ALIASES.values() for alias in aliases},
     key=len, reverse=True,
 )
-_TRAILING_LANG_RE = re.compile(
-    r"^(?P<title>.*\S)\s+(?P<lang>" + "|".join(re.escape(a) for a in _ALL_LANG_ALIASES) + r")\s*$",
+_TRAILING_LANG_RE = re.compile(    # "... in hindi", "... hindi dubbed"
+    r"^(?P<title>.*\S)\s+(?:in\s+)?(?P<lang>" + "|".join(re.escape(a) for a in _ALL_LANG_ALIASES)
+    + r")(?:\s+(?:dubbed|dub|audio|language))?\s*$",
     re.IGNORECASE,
 )
 
 _TRAILING_PATTERNS = [
     ("filler", _TRAILING_FILLER_RE),
     ("se", _TRAILING_SE_RE),
+    ("se2", _TRAILING_SE2_RE),
+    ("se2", _TRAILING_X_RE),
+    ("se2", _TRAILING_EP_SEASON_RE),
+    ("eprange", _TRAILING_EPRANGE_RE),
     ("season", _TRAILING_SEASON_RE),
+    ("season", _TRAILING_SEASON_SPACED_RE),
     ("season_word", _TRAILING_SEASON_WORD_RE),
     ("episode", _TRAILING_EPISODE_RE),
     ("year", _TRAILING_YEAR_RE),
     ("resolution", _TRAILING_RESOLUTION_RE),
     ("source", _TRAILING_SOURCE_RE),
     ("language", _TRAILING_LANG_RE),
+    ("in_tail", _TRAILING_IN_RE),
 ]
 
 
@@ -976,24 +1123,27 @@ def parse_query(query: str) -> tuple:
         return title, tags
 
     progress = True
+    peeled = False
     while progress:
         progress = False
         for kind, pattern in _TRAILING_PATTERNS:
             m = pattern.match(title)
             if not m:
                 continue
+            if kind == "in_tail" and not peeled:
+                continue  # a title that merely ends with "in" stays whole
             candidate = m.group("title").strip()
             if not candidate:
                 continue  # would empty the title out — refuse and try nothing else this round
 
-            if kind == "filler":
+            if kind in ("filler", "eprange", "in_tail"):
                 pass
             elif kind == "season_word":
                 num = (int(m.group("ord_n")) if m.group("ord_n")
                        else _ORDINAL_WORDS.get((m.group("ord_w") or "").lower())
                        or _NUMBER_WORDS.get((m.group("num_w") or "").lower()))
                 tags["season"] = tags["season"] if tags["season"] is not None else num
-            elif kind == "se":
+            elif kind in ("se", "se2"):
                 tags["season"] = tags["season"] if tags["season"] is not None else int(m.group("season"))
                 tags["episode"] = tags["episode"] if tags["episode"] is not None else int(m.group("episode"))
             elif kind == "season":
@@ -1017,6 +1167,7 @@ def parse_query(query: str) -> tuple:
                     tags["language"] = langs[0]
 
             title = candidate
+            peeled = True
             progress = True
             break  # restart the pattern list against the now-shorter title
 
@@ -1286,6 +1437,36 @@ async def search_files(query: str, use_alias: bool = True) -> list:
         results = apply_filters(results, active_tags)
 
     return order_results(results)[:_MAX_FETCH]
+
+
+async def ranked_search(query: str) -> dict | None:
+    """
+    A search that carries tags (season / episode / language / quality / year…) for a title that
+    exists. Instead of throwing away every file that does not match, ALL the title's files are
+    returned with the requested ones first (see rank_by_want) and, when part of the request
+    cannot be met, an explanation of what is missing (see explain_gap).
+
+    Returns None when the query has no tags, the title is not found, or the requested SEASON
+    does not exist at all — the season-menu flow (relaxed_search) handles that last case.
+    """
+    title, tags = parse_query(query)
+    want = want_of(tags, query)
+    if not want:
+        return None
+    everything = await search_files(title)  # title only: no tag filtering
+    if not everything:
+        return None
+    season = want.get("season")
+    if season and not any(_eps.covers_season(_eps.parse(_doc_text(d)), int(season)) for d in everything):
+        return None
+    ordered, full = rank_by_want(everything, want)
+    return {
+        "title": clean_title(display_name(everything[0])) or title,
+        "results": ordered,
+        "want": want,
+        "full": full,
+        "gap": explain_gap(everything, want),
+    }
 
 
 async def search_by_title_keys(keys: list) -> list:

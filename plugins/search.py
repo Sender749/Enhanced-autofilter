@@ -14,7 +14,7 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from config import RESULTS_PER_PAGE, REQUEST_CHANNEL, ADMINS, SUGGESTION_TIMEOUT, NOT_FOUND_FILE_CHANNEL, MOVIE_GROUP_LINK, is_support_chat
 from database.filters_db import (
     search_files, display_name, extract_meta, apply_filters, is_language_year_query, clean_display_text,
-    related_titles, relaxed_search, parse_query,
+    related_titles, relaxed_search, parse_query, ranked_search, rank_by_want, normalize_query,
 )
 from database.alias_db import alias_key, alias_query, create_miss, set_miss_message
 from plugins.learn import note_miss, note_success, note_tap
@@ -25,7 +25,7 @@ from filterwords import apply_filter_words
 from linkcheck import has_link
 from poster import fetch_poster_for_results
 from spellcheck import fuzzy_alternatives, fuzzy_correct, suggest_titles
-from titleindex import button_label, buttons_for, files_for_button
+from titleindex import button_label, buttons_for, files_for_button, inside_buttons
 from utils import temp, human_size, format_duration
 from strings import (
     NOT_FOUND_TXT, RESULT_HEADER_TXT, RESULT_HEADER_CORRECTED_TXT, POSTER_CAPTION_TXT,
@@ -109,7 +109,8 @@ def _cache_get(key: str) -> dict | None:
 
 
 def _cache_put(key: str, query: str, results: list, mode: str, poster, original_query: str | None = None,
-               note: str | None = None, extra_rows: list | None = None) -> dict:
+               note: str | None = None, extra_rows: list | None = None, want: dict | None = None,
+               note_unfiltered_only: bool = False) -> dict:
     if len(_CACHE) >= _CACHE_MAX_ENTRIES:
         oldest = min(_CACHE, key=lambda k: _CACHE[k]["time"])
         _CACHE.pop(oldest, None)
@@ -118,6 +119,8 @@ def _cache_put(key: str, query: str, results: list, mode: str, poster, original_
         "original_query": original_query,  # set only when a typo-correction was used
         "note": note,  # one extra line under the header (e.g. "Season 5 isn't available")
         "extra": extra_rows or [],  # extra button rows ("More titles", "Not this? See other matches")
+        "want": want or {},  # what the search asked for (season / episode / language …): matching files go first
+        "note_unfiltered_only": note_unfiltered_only,  # show the note only until the user picks a filter
         "results": results,
         "mode": mode,
         "meta": extract_meta(results),
@@ -264,7 +267,37 @@ async def _schedule_auto_request(bot, status_message, query: str, user_id: int):
 # problem no matter how long the file list gets.
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _filter_rows(key: str, meta: dict, filters: dict, offset: int) -> list:
+DIVIDER_MATCH_TXT = "✅ Matches your search"
+DIVIDER_OTHER_TXT = "📂 Other files"
+
+
+def _episode_label(value) -> str:
+    v = str(value)
+    if v == "c":
+        return "Complete"
+    if v.startswith("r"):
+        a, _, b = v[1:].partition("-")
+        return f"E{a}-E{b}"
+    return f"E{v}"
+
+
+def _has_episode_menu(meta: dict) -> bool:
+    return bool(meta["episodes"] or any(v["ranges"] or v["pack"] for v in meta.get("by_season", {}).values()))
+
+
+def _active_season(entry_filters: dict, meta: dict, asked=None):
+    """The season the user is looking at: the filter they chose, else the season the search
+    asked for, else the only season there is."""
+    if entry_filters.get("season"):
+        return int(entry_filters["season"])
+    if asked:
+        return int(asked)
+    if not meta["seasons"]:
+        return 0   # episode-only files (serials, anime): no seasons, just episode numbers
+    return meta["seasons"][0] if len(meta["seasons"]) == 1 else None
+
+
+def _filter_rows(key: str, meta: dict, filters: dict, offset: int, asked_season=None) -> list:
     rows = []
 
     row1 = []
@@ -274,8 +307,8 @@ def _filter_rows(key: str, meta: dict, filters: dict, offset: int) -> list:
     if meta["languages"]:
         label = f"🌐 {filters['language'].title()}" if filters["language"] else FILTER_LABELS["language"]
         row1.append(InlineKeyboardButton(label, callback_data=f"fm#{key}#language#{offset}"))
-    if meta["episodes"]:
-        label = f"▶️ E{filters['episode']}" if filters["episode"] else FILTER_LABELS["episode"]
+    if _has_episode_menu(meta):
+        label = f"▶️ {_episode_label(filters['episode'])}" if filters["episode"] else FILTER_LABELS["episode"]
         row1.append(InlineKeyboardButton(label, callback_data=f"fm#{key}#episode#{offset}"))
     if row1:
         rows.append(row1)
@@ -291,6 +324,12 @@ def _filter_rows(key: str, meta: dict, filters: dict, offset: int) -> list:
     if row2:
         rows.append(row2)
 
+    # A complete-season pack exists for the season being viewed: one tap to it.
+    season = _active_season(filters, meta, asked_season)
+    slot = meta.get("by_season", {}).get(season) if season else None
+    if slot and slot["pack"] and filters["episode"] != "c":
+        rows.append([InlineKeyboardButton("📦 Complete Season", callback_data=f"fv#{key}#episode#c#{offset}")])
+
     return rows
 
 
@@ -305,10 +344,31 @@ def _nav_row(key: str, offset: int, total: int) -> list:
     return nav
 
 
+def _effective_want(entry: dict) -> dict:
+    """What the search asked for, plus whatever the user has since chosen with the filter buttons."""
+    want = dict(entry.get("want") or {})
+    f = entry["filters"]
+    if f.get("season"):
+        want["season"] = int(f["season"])
+    if f.get("episode"):
+        want["episode"] = f["episode"]
+    if f.get("language"):
+        want["language"] = f["language"]
+    if f.get("year"):
+        want["year"] = f["year"]
+    return want
+
+
 def _render(key: str, entry: dict, offset: int):
-    """Return (text, InlineKeyboardMarkup) for one page, filters applied."""
+    """Return (text, InlineKeyboardMarkup) for one page, filters applied. When the search asked
+    for something specific (season / episode / language …) the files that match it come first,
+    then a divider, then everything else of the title."""
     filters_active = any(entry["filters"].values())
     filtered = apply_filters(entry["results"], entry["filters"]) if filters_active else entry["results"]
+    want = _effective_want(entry)
+    full_n = None
+    if want and filtered:
+        filtered, full_n = rank_by_want(filtered, want)
     total = len(filtered)
     if total == 0:
         offset = 0
@@ -325,26 +385,44 @@ def _render(key: str, entry: dict, offset: int):
         else RESULT_HEADER_TXT.format(query=html.escape(entry["query"]), total=total)
     )
 
-    if entry.get("note"):
+    if entry.get("note") and not (entry.get("note_unfiltered_only") and filters_active):
         header += "\n" + entry["note"]
 
-    rows = _filter_rows(key, entry["meta"], entry["filters"], offset)
+    rows = _filter_rows(key, entry["meta"], entry["filters"], offset, (entry.get("want") or {}).get("season"))
 
     if total == 0:
         if filters_active:
             rows.append([InlineKeyboardButton(HOME_BTN, callback_data=f"home#{key}")])
         return header + "\n\n" + NO_MATCH_TXT, InlineKeyboardMarkup(rows)
 
+    # A divider only when the page really holds both kinds: files that match the request, and others.
+    mixed = bool(entry.get("want")) and full_n is not None and 0 < full_n < total
+
+    def divider(i: int):
+        if not mixed:
+            return None
+        if i == 0:
+            return DIVIDER_MATCH_TXT
+        if i == full_n:
+            return DIVIDER_OTHER_TXT
+        return None
+
     if entry["mode"] == "text":
         lines = []
-        for doc in page:
+        for j, doc in enumerate(page):
+            mark = divider(offset + j)
+            if mark:
+                lines.append(f"<b>{mark}</b>")
             label = _safe_caption(_doc_label(doc))
             url = f"https://t.me/{temp.U_NAME}?start=file_{doc['_id']}"
             lines.append(f'📁 <a href="{url}">{label}</a> • {human_size(doc.get("file_size", 0))}')
         text = header + "\n\n" + "\n\n".join(lines)
     else:
         text = header
-        for doc in page:
+        for j, doc in enumerate(page):
+            mark = divider(offset + j)
+            if mark:
+                rows.append([InlineKeyboardButton(mark, callback_data="noop")])
             label = f"{_strip_tags(_doc_label(doc))} • {human_size(doc.get('file_size', 0))}"
             label = "📁 " + label
             if len(label) > 60:
@@ -361,7 +439,35 @@ def _render(key: str, entry: dict, offset: int):
     return _fit_text(text), InlineKeyboardMarkup(rows)
 
 
+def _episode_menu(key: str, entry: dict, offset: int):
+    """Episode buttons: every single episode, every combined file with the episodes it covers
+    ("🔗 E1-E4 Combined"), and "📦 Complete Season" when a complete pack exists."""
+    meta, filters_ = entry["meta"], entry["filters"]
+    season = _active_season(filters_, meta, (entry.get("want") or {}).get("season"))
+    back = [InlineKeyboardButton("⬅️ Back", callback_data=f"rr#{key}#{offset}")]
+    if season is None:  # several seasons and none chosen yet: the season comes first
+        seasons = [n for n in meta["seasons"]
+                   if any(meta["by_season"].get(n, {}).get(k) for k in ("singles", "ranges", "pack"))]
+        rows = _chunk([InlineKeyboardButton(f"S{n:02d}", callback_data=f"fe#{key}#{n}#{offset}") for n in seasons], 4)
+        rows.append(back)
+        return "▶️ <b>Pick a season first</b>", InlineKeyboardMarkup(rows)
+
+    slot = meta["by_season"].get(season) or {"singles": [], "ranges": [], "pack": False}
+    rows = [[InlineKeyboardButton(FILTER_CLEAR_BTN, callback_data=f"fv#{key}#episode#_any_#{offset}")]]
+    rows += _chunk([InlineKeyboardButton(f"E{n}", callback_data=f"fv#{key}#episode#{n}#{offset}")
+                    for n in slot["singles"]], 5)
+    for a, b in slot["ranges"]:
+        rows.append([InlineKeyboardButton(f"🔗 E{a}-E{b} Combined", callback_data=f"fv#{key}#episode#r{a}-{b}#{offset}")])
+    if slot["pack"]:
+        rows.append([InlineKeyboardButton("📦 Complete Season", callback_data=f"fv#{key}#episode#c#{offset}")])
+    rows.append(back)
+    heading = f"Season {season} — pick an episode" if season else "Pick an episode"
+    return f"▶️ <b>{heading}</b>", InlineKeyboardMarkup(rows)
+
+
 def _filter_menu(key: str, ftype: str, entry: dict, offset: int):
+    if ftype == "episode":
+        return _episode_menu(key, entry, offset)
     meta_field = {"season": "seasons", "language": "languages", "year": "years",
                   "quality": "qualities", "episode": "episodes"}[ftype]
     values = entry["meta"][meta_field]
@@ -468,7 +574,8 @@ async def _status_update(message, text: str, markup=None):
 
 async def _deliver_results(message, resolved_query: str, results: list,
                             original_query: str | None = None, note: str | None = None,
-                            extra_rows: list | None = None):
+                            extra_rows: list | None = None, want: dict | None = None,
+                            note_unfiltered_only: bool = False):
     """Send the poster (if found) + the results/filter message — the exact
     same flow whether Stage 1 found it directly or the user just clicked a
     Stage-3 suggestion button. The poster always comes from the result
@@ -479,7 +586,8 @@ async def _deliver_results(message, resolved_query: str, results: list,
     settings = await get_settings()
     mode = settings["result_mode"]
     key = _cache_key(resolved_query)
-    entry = _cache_put(key, resolved_query, results, mode, poster, original_query, note, extra_rows)
+    entry = _cache_put(key, resolved_query, results, mode, poster, original_query, note, extra_rows, want,
+                       note_unfiltered_only)
 
     text, markup = _render(key, entry, offset=0)
     if settings["query_autodelete_enabled"]:
@@ -512,7 +620,8 @@ async def _deliver_results(message, resolved_query: str, results: list,
 # files of the one the user taps.
 _TITLE_CACHE: dict = {}
 _TITLES_PER_PAGE = 8
-_FILLER_WORDS = frozenset({"movie", "movies", "film", "films", "download", "full", "hd"})
+_FILLER_WORDS = frozenset({"movie", "movies", "film", "films", "download", "full", "hd",
+                           "link", "group", "free", "online", "watch", "telegram"})
 
 
 def _strip_filler(text: str) -> str:
@@ -782,10 +891,59 @@ async def season_fallback_clicked(_, query):
     asyncio.create_task(_schedule_delete(query.message, 0))
 
 
+def _want_label(want: dict) -> str:
+    """'S01 E03 · Hindi · 1080p' — what was asked for, in the user's own terms."""
+    parts = []
+    season, episode = want.get("season"), want.get("episode")
+    if season:
+        label = f"S{int(season):02d}"
+        if episode and str(episode).isdigit():
+            label += f" E{int(episode):02d}"
+        elif episode == "c":
+            label += " complete season"
+        parts.append(label)
+    elif episode and str(episode).isdigit():
+        parts.append(f"E{int(episode):02d}")
+    if want.get("language"):
+        parts.append(str(want["language"]).title())
+    for key in ("resolution", "source"):
+        if want.get(key):
+            parts.append(", ".join(want[key]) if isinstance(want[key], (list, tuple)) else str(want[key]))
+    if want.get("year"):
+        parts.append(str(want["year"]))
+    return " · ".join(parts)
+
+
+def _gap_note(ranked: dict) -> str | None:
+    """One short message above the results when part of the request cannot be met."""
+    gap, want = ranked.get("gap"), ranked["want"]
+    if not gap:
+        return None
+    e = html.escape
+    where = _want_label({k: want[k] for k in ("season", "episode") if want.get(k)})
+    if gap["kind"] == "combined_only":
+        packs = ", ".join(f"E{a}-E{b}" for a, b in gap["ranges"])
+        inside = " and ".join(x for x in (f"the combined pack {packs}" if packs else "", "the complete season" if gap["pack"] else "") if x)
+        return f"ℹ️ No single file for <b>{e(where)}</b> — it is inside {e(inside or 'a combined file')} (shown first)."
+    if gap["kind"] == "episode_missing":
+        return f"⚠️ <b>{e(where or _want_label(want))}</b> isn't available — showing the other files of this title."
+    if gap["kind"] == "missing":
+        names = {"language": want.get("language"), "resolution": want.get("resolution"),
+                 "source": want.get("source"), "year": want.get("year")}
+        missing = ", ".join(str(", ".join(names[d]) if isinstance(names[d], (list, tuple)) else names[d]).title()
+                            for d in gap["dims"])
+        note = f"⚠️ <b>{e(missing)}</b> isn't available" + (f" for {e(where)}" if where else "") + " — showing the other files first."
+        for dim, values in gap["available"].items():
+            if values:
+                note += f"\n📌 {dim.title()}s available: <b>{e(', '.join(map(str, values)))}</b>"
+        return note
+    return f"⚠️ No file has <b>{e(_want_label(want))}</b> all together — the closest files come first."
+
+
 @Client.on_message(search_filter)
 async def handle_search(bot, message, from_deep_link: bool = False):
     logger.info("Search triggered by user %s: %s", message.from_user.id if message.from_user else "unknown", message.text[:50])
-    query = message.text.strip()
+    query = normalize_query(message.text)   # fancy-font letters become plain letters
     if not query:
         return
 
@@ -842,8 +1000,15 @@ async def handle_search(bot, message, from_deep_link: bool = False):
     status_task = asyncio.create_task(
         message.reply_text(STATUS_STAGE1_TXT.format(query=html.escape(typed)), quote=True)
     )
-    results, query = [], variants[-1]
+    results, query, ranked = [], variants[-1], None
     for candidate in variants:
+        if not is_language_year_query(candidate):
+            # A search with tags for a title that exists ("reacher s01 e03 hindi"): every file of
+            # the title comes back, the ones that match first, the rest below.
+            ranked = await ranked_search(candidate)
+            if ranked:
+                results, query = ranked["results"], candidate
+                break
         results = await search_files(candidate)
         if results:
             query = candidate
@@ -878,7 +1043,9 @@ async def handle_search(bot, message, from_deep_link: bool = False):
                 mkey = _cache_key("more:" + query)
                 _title_cache_put(mkey, more, query)
                 extra = [[InlineKeyboardButton(TITLE_MORE_BTN.format(n=len(more)), callback_data=f"mt#{mkey}")]]
-        await _deliver_results(message, query, results, extra_rows=extra)
+        await _deliver_results(message, query, results, extra_rows=extra,
+                               note=_gap_note(ranked) if ranked else None,
+                               want=ranked["want"] if ranked else None, note_unfiltered_only=bool(ranked))
         _log("found", len(results), title_of(results, query))
         if not lang_year_only:
             asyncio.create_task(record_search(title_of(results, query)))
@@ -917,7 +1084,7 @@ async def handle_search(bot, message, from_deep_link: bool = False):
                 used = candidate
                 break
         if buttons:
-            if len(buttons) == 1:
+            if len(buttons) == 1 and buttons[0]["tier"] <= 3:   # tier 4 = a title found INSIDE the query: shown as a button, not delivered
                 found = _narrow_by_query_tags(await files_for_button(buttons[0]), used)
                 if found:
                     label = buttons[0]["title"] + (f" ({buttons[0]['year_label']})" if buttons[0]["years"] is not None else "")
@@ -958,6 +1125,21 @@ async def handle_search(bot, message, from_deep_link: bool = False):
         asyncio.create_task(record_search(title_of(results, resolved_query)))
         asyncio.create_task(_schedule_delete(status, 0))
         return
+
+    # A whole title sits inside the query plus extra words — a cast name, a channel name, "group":
+    # "i am legend will smith", "tvf cubicles", "hollywood fight club". Tried after the typo fixer,
+    # and shown as buttons (never delivered automatically).
+    if not lang_year_only:
+        inside, used = [], query
+        for candidate in variants:
+            inside = await inside_buttons(candidate)
+            if inside:
+                used = candidate
+                break
+        if inside:
+            _log("titles", len(inside))
+            await _deliver_title_menu(status, used, inside, settings)
+            return
 
     # Stage 3 — TMDB/OMDb are searched first (every result they return is
     # a real, catalogued title); Groq + Gemini only run as a last resort if
@@ -1053,6 +1235,20 @@ async def open_filter_menu(_, query):
         await _expired(query.message)
         return
     text, markup = _filter_menu(key, ftype, entry, int(offset))
+    await _push(query.message, text, markup)
+
+
+@Client.on_callback_query(filters.regex(r"^fe#"))
+async def episode_after_season(_, query):
+    """From the Episode menu with several seasons: tap a season, then pick its episode."""
+    _, key, season, offset = query.data.split("#")
+    entry = _cache_get(key)
+    await query.answer()
+    if not entry:
+        await _expired(query.message)
+        return
+    entry["filters"]["season"] = season
+    text, markup = _episode_menu(key, entry, int(offset))
     await _push(query.message, text, markup)
 
 

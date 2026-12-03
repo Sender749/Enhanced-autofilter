@@ -999,7 +999,7 @@ def explain_gap(results: list, want: dict) -> dict | None:
 # SEARCH
 # ══════════════════════════════════════════════════════════════════════════════
 
-_MAX_FETCH = 200          # hard ceiling on results returned per query
+_MAX_FETCH = 500          # hard ceiling on results kept per query (menus are built from ALL files)
 _CANDIDATE_FETCH = 3000   # how many word-index matches to pull before the
                            # exact-title re-check narrows them down — the
                            # final check is a cheap string compare, so this
@@ -1363,40 +1363,13 @@ async def related_titles(query: str, limit: int = 8) -> list:
     return [max(g["shown"].items(), key=lambda kv: kv[1])[0] for _norm, g in ranked[:limit]]
 
 
-async def search_files(query: str, use_alias: bool = True) -> list:
-    """
-    Stage 1 search. Deliberately simple and strict:
-      1. Pull any trailing season/episode/year/quality/language tag off the
-         query (never touching the title itself).
-      2. Reduce the remaining title to its clean form (same cut used on
-         database captions) and require an EXACT match — not "contains
-         these words", a full match — so a short query like "You" only
-         ever matches a file whose title genuinely IS "You", never "You
-         Love Me"; and "Weak Hero Class 2" never matches a file that's
-         actually "Weak Hero Class 1". A word-index lookup narrows the
-         candidates first purely for speed; the exact-title check is what
-         actually decides the result, so the narrowing step can never let
-         a wrong file through on its own.
-      3. Hard-filter by whatever tags were pulled out in step 1.
-    Callers paginate the returned list in memory — one DB round trip per
-    query, not one per page.
-    """
-    query = query.strip()
-    if not query:
-        return []
-
-    # A query made only of tags (language / year / resolution / quality) is a
-    # tag search, decided before any title cleaning so a language word at the
-    # start of a title can never be mistaken for it (or vice versa).
-    if parse_tag_only_query(query) is not None:
-        return await _search_by_tags(query)
-
+async def _search_core(query: str, use_alias: bool = True):
+    """Every file whose title IS the query's title — before any tag filter and before any cap.
+    Returns (files, tags, title), or None when no title is left (the query was only tags)."""
     title, tags = parse_query(query)
     query_key = clean_title(title).lower()
     if not query_key:
-        # No title left to match — if the query is just tags (language, year,
-        # resolution, quality), search by those instead of returning nothing.
-        return await _search_by_tags(query)
+        return None  # no title left: the query is just tags
 
     key_source = title  # raw title text (keeps apostrophes for the key variants)
     if use_alias:
@@ -1427,10 +1400,48 @@ async def search_files(query: str, use_alias: bool = True) -> list:
     if not results:
         words = _tokenize(query_key)
         if not words:
-            return []
+            return [], tags, title
         cursor = files.find({"words": {"$all": words}}, _RESULT_FIELDS).limit(_CANDIDATE_FETCH)
         candidates = await cursor.to_list(length=_CANDIDATE_FETCH)
         results = [doc for doc in candidates if clean_title(display_name(doc)).lower() == query_key]
+
+    return results, tags, title
+
+
+async def search_files(query: str, use_alias: bool = True) -> list:
+    """
+    Stage 1 search. Deliberately simple and strict:
+      1. Pull any trailing season/episode/year/quality/language tag off the
+         query (never touching the title itself).
+      2. Reduce the remaining title to its clean form (same cut used on
+         database captions) and require an EXACT match — not "contains
+         these words", a full match — so a short query like "You" only
+         ever matches a file whose title genuinely IS "You", never "You
+         Love Me"; and "Weak Hero Class 2" never matches a file that's
+         actually "Weak Hero Class 1". A word-index lookup narrows the
+         candidates first purely for speed; the exact-title check is what
+         actually decides the result, so the narrowing step can never let
+         a wrong file through on its own.
+      3. Hard-filter by whatever tags were pulled out in step 1.
+    Callers paginate the returned list in memory — one DB round trip per
+    query, not one per page.
+    """
+    query = query.strip()
+    if not query:
+        return []
+
+    # A query made only of tags (language / year / resolution / quality) is a
+    # tag search, decided before any title cleaning so a language word at the
+    # start of a title can never be mistaken for it (or vice versa).
+    if parse_tag_only_query(query) is not None:
+        return await _search_by_tags(query)
+
+    core = await _search_core(query, use_alias)
+    if core is None:
+        # No title left to match — if the query is just tags (language, year,
+        # resolution, quality), search by those instead of returning nothing.
+        return await _search_by_tags(query)
+    results, tags, _title = core
 
     active_tags = {k: v for k, v in tags.items() if v is not None}
     if active_tags:
@@ -1439,12 +1450,38 @@ async def search_files(query: str, use_alias: bool = True) -> list:
     return order_results(results)[:_MAX_FETCH]
 
 
+async def title_candidates(title: str, use_alias: bool = True) -> list:
+    """Every file of a title, uncapped (up to the candidate limit), in no particular order."""
+    core = await _search_core(title, use_alias)
+    return core[0] if core else []
+
+
+async def search_title(query: str) -> dict | None:
+    """A plain title search with no tags. The results page keeps up to _MAX_FETCH files, but its
+    Season / Episode / Language … menus are built from ALL the title's files, so a 315-file series
+    still lists every season. None when the title is not found or the query carries tags."""
+    core = await _search_core(query)
+    if core is None:
+        return None
+    results, tags, title = core
+    if not results or any(v is not None for v in tags.values()):
+        return None
+    ordered = order_results(results)
+    return {
+        "title": clean_title(display_name(results[0])) or title, "title_query": title,
+        "results": ordered[:_MAX_FETCH], "meta": extract_meta(results), "filters": {}, "want": {},
+        "gap": None, "full": len(ordered), "truncated": len(ordered) > _MAX_FETCH,
+    }
+
+
 async def ranked_search(query: str) -> dict | None:
     """
     A search that carries tags (season / episode / language / quality / year…) for a title that
-    exists. Instead of throwing away every file that does not match, ALL the title's files are
-    returned with the requested ones first (see rank_by_want) and, when part of the request
-    cannot be met, an explanation of what is missing (see explain_gap).
+    exists. The results page shows only the requested season / episode (they come back as
+    pre-selected `filters`), but ALL the title's files stay in the cache, so the Season and Episode
+    menus list every season and episode. Language, resolution, source and year are soft: files
+    that match come first, the rest follow (see rank_by_want), and when part of the request cannot
+    be met `gap` explains what is missing (see explain_gap).
 
     Returns None when the query has no tags, the title is not found, or the requested SEASON
     does not exist at all — the season-menu flow (relaxed_search) handles that last case.
@@ -1453,19 +1490,31 @@ async def ranked_search(query: str) -> dict | None:
     want = want_of(tags, query)
     if not want:
         return None
-    everything = await search_files(title)  # title only: no tag filtering
-    if not everything:
+    core = await _search_core(title)  # title only: every file of the title, no tag filtering
+    if core is None or not core[0]:
         return None
+    everything = core[0]
     season = want.get("season")
     if season and not any(_eps.covers_season(_eps.parse(_doc_text(d)), int(season)) for d in everything):
         return None
+    filters = {}
+    if season:
+        filters["season"] = str(season)
+    if want.get("episode"):
+        filters["episode"] = str(want["episode"])
+        if not apply_filters(everything, filters):   # that episode has no file at all: show its season
+            filters.pop("episode")
     ordered, full = rank_by_want(everything, want)
     return {
         "title": clean_title(display_name(everything[0])) or title,
-        "results": ordered,
+        "title_query": title,
+        "results": ordered[:_MAX_FETCH],
+        "meta": extract_meta(everything),
+        "filters": filters,
         "want": want,
         "full": full,
         "gap": explain_gap(everything, want),
+        "truncated": len(ordered) > _MAX_FETCH,
     }
 
 

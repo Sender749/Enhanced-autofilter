@@ -15,6 +15,7 @@ from config import RESULTS_PER_PAGE, REQUEST_CHANNEL, ADMINS, SUGGESTION_TIMEOUT
 from database.filters_db import (
     search_files, display_name, extract_meta, apply_filters, is_language_year_query, clean_display_text,
     related_titles, relaxed_search, parse_query, ranked_search, rank_by_want, normalize_query,
+    search_title, title_candidates, order_results, _MAX_FETCH as _KEEP_MAX,
 )
 from database.alias_db import alias_key, alias_query, create_miss, set_miss_message
 from plugins.learn import note_miss, note_success, note_tap
@@ -110,7 +111,8 @@ def _cache_get(key: str) -> dict | None:
 
 def _cache_put(key: str, query: str, results: list, mode: str, poster, original_query: str | None = None,
                note: str | None = None, extra_rows: list | None = None, want: dict | None = None,
-               note_unfiltered_only: bool = False) -> dict:
+               note_unfiltered_only: bool = False, meta: dict | None = None, filters: dict | None = None,
+               truncated: bool = False, title_query: str | None = None) -> dict:
     if len(_CACHE) >= _CACHE_MAX_ENTRIES:
         oldest = min(_CACHE, key=lambda k: _CACHE[k]["time"])
         _CACHE.pop(oldest, None)
@@ -123,9 +125,16 @@ def _cache_put(key: str, query: str, results: list, mode: str, poster, original_
         "note_unfiltered_only": note_unfiltered_only,  # show the note only until the user picks a filter
         "results": results,
         "mode": mode,
-        "meta": extract_meta(results),
+        # The Season / Episode / Language … menus list EVERYTHING the title has (the caller passes
+        # the meta of all its files), not just the files kept in `results`.
+        "meta": meta or extract_meta(results),
         "poster": poster,
-        "filters": dict(_EMPTY_FILTERS),
+        # A search for "game of thrones s02" opens with season 2 pre-selected; the other seasons
+        # stay in the cache and in the menus.
+        "filters": {**_EMPTY_FILTERS, **(filters or {})},
+        "initial_filters": {**_EMPTY_FILTERS, **(filters or {})},
+        "truncated": truncated,          # the title has more files than are kept in memory
+        "title_query": title_query,      # how to read the rest from the database
         "time": time.time(),
     }
     _CACHE[key] = entry
@@ -324,12 +333,6 @@ def _filter_rows(key: str, meta: dict, filters: dict, offset: int, asked_season=
     if row2:
         rows.append(row2)
 
-    # A complete-season pack exists for the season being viewed: one tap to it.
-    season = _active_season(filters, meta, asked_season)
-    slot = meta.get("by_season", {}).get(season) if season else None
-    if slot and slot["pack"] and filters["episode"] != "c":
-        rows.append([InlineKeyboardButton("📦 Complete Season", callback_data=f"fv#{key}#episode#c#{offset}")])
-
     return rows
 
 
@@ -382,10 +385,14 @@ def _render(key: str, entry: dict, offset: int):
             total=total,
         )
         if entry.get("original_query")
-        else RESULT_HEADER_TXT.format(query=html.escape(entry["query"]), total=total)
+        else RESULT_HEADER_TXT.format(
+            query=html.escape(entry["query"]),
+            # a title with more files than we keep in memory: say so instead of a misleading exact count
+            total=f"{total}+" if entry.get("truncated") and not filters_active else total,
+        )
     )
 
-    if entry.get("note") and not (entry.get("note_unfiltered_only") and filters_active):
+    if entry.get("note") and not (entry.get("note_unfiltered_only") and entry["filters"] != entry.get("initial_filters")):
         header += "\n" + entry["note"]
 
     rows = _filter_rows(key, entry["meta"], entry["filters"], offset, (entry.get("want") or {}).get("season"))
@@ -575,7 +582,9 @@ async def _status_update(message, text: str, markup=None):
 async def _deliver_results(message, resolved_query: str, results: list,
                             original_query: str | None = None, note: str | None = None,
                             extra_rows: list | None = None, want: dict | None = None,
-                            note_unfiltered_only: bool = False):
+                            note_unfiltered_only: bool = False, meta: dict | None = None,
+                            filters: dict | None = None, truncated: bool = False,
+                            title_query: str | None = None):
     """Send the poster (if found) + the results/filter message — the exact
     same flow whether Stage 1 found it directly or the user just clicked a
     Stage-3 suggestion button. The poster always comes from the result
@@ -587,7 +596,7 @@ async def _deliver_results(message, resolved_query: str, results: list,
     mode = settings["result_mode"]
     key = _cache_key(resolved_query)
     entry = _cache_put(key, resolved_query, results, mode, poster, original_query, note, extra_rows, want,
-                       note_unfiltered_only)
+                       note_unfiltered_only, meta, filters, truncated, title_query)
 
     text, markup = _render(key, entry, offset=0)
     if settings["query_autodelete_enabled"]:
@@ -926,7 +935,8 @@ def _gap_note(ranked: dict) -> str | None:
         inside = " and ".join(x for x in (f"the combined pack {packs}" if packs else "", "the complete season" if gap["pack"] else "") if x)
         return f"ℹ️ No single file for <b>{e(where)}</b> — it is inside {e(inside or 'a combined file')} (shown first)."
     if gap["kind"] == "episode_missing":
-        return f"⚠️ <b>{e(where or _want_label(want))}</b> isn't available — showing the other files of this title."
+        scope = "the other files of this season" if want.get("season") else "the other files of this title"
+        return f"⚠️ <b>{e(where or _want_label(want))}</b> isn't available — showing {scope}."
     if gap["kind"] == "missing":
         names = {"language": want.get("language"), "resolution": want.get("resolution"),
                  "source": want.get("source"), "year": want.get("year")}
@@ -1005,7 +1015,7 @@ async def handle_search(bot, message, from_deep_link: bool = False):
         if not is_language_year_query(candidate):
             # A search with tags for a title that exists ("reacher s01 e03 hindi"): every file of
             # the title comes back, the ones that match first, the rest below.
-            ranked = await ranked_search(candidate)
+            ranked = await ranked_search(candidate) or await search_title(candidate)
             if ranked:
                 results, query = ranked["results"], candidate
                 break
@@ -1045,7 +1055,11 @@ async def handle_search(bot, message, from_deep_link: bool = False):
                 extra = [[InlineKeyboardButton(TITLE_MORE_BTN.format(n=len(more)), callback_data=f"mt#{mkey}")]]
         await _deliver_results(message, query, results, extra_rows=extra,
                                note=_gap_note(ranked) if ranked else None,
-                               want=ranked["want"] if ranked else None, note_unfiltered_only=bool(ranked))
+                               want=ranked["want"] if ranked else None, note_unfiltered_only=bool(ranked),
+                               meta=ranked["meta"] if ranked else None,
+                               filters=ranked["filters"] if ranked else None,
+                               truncated=ranked["truncated"] if ranked else False,
+                               title_query=ranked["title_query"] if ranked else None)
         _log("found", len(results), title_of(results, query))
         if not lang_year_only:
             asyncio.create_task(record_search(title_of(results, query)))
@@ -1238,6 +1252,20 @@ async def open_filter_menu(_, query):
     await _push(query.message, text, markup)
 
 
+async def _refresh_entry(entry: dict):
+    """A title with more files than are kept in memory re-reads the database when the filters
+    change, so the season / episode the user taps is really there."""
+    if not entry.get("truncated") or not entry.get("title_query"):
+        return
+    candidates = await title_candidates(entry["title_query"])
+    if len(candidates) <= _KEEP_MAX:
+        entry["results"], entry["truncated"] = order_results(candidates), False
+        return
+    active = {k: v for k, v in entry["filters"].items() if v}
+    subset = apply_filters(candidates, active) if active else candidates
+    entry["results"] = order_results(subset)[:_KEEP_MAX]
+
+
 @Client.on_callback_query(filters.regex(r"^fe#"))
 async def episode_after_season(_, query):
     """From the Episode menu with several seasons: tap a season, then pick its episode."""
@@ -1248,6 +1276,8 @@ async def episode_after_season(_, query):
         await _expired(query.message)
         return
     entry["filters"]["season"] = season
+    entry["filters"]["episode"] = None
+    await _refresh_entry(entry)
     text, markup = _episode_menu(key, entry, int(offset))
     await _push(query.message, text, markup)
 
@@ -1261,6 +1291,9 @@ async def set_filter_value(_, query):
         await _expired(query.message)
         return
     entry["filters"][ftype] = None if value == "_any_" else value
+    if ftype == "season":
+        entry["filters"]["episode"] = None   # an episode number belongs to one season
+    await _refresh_entry(entry)
     text, markup = _render(key, entry, offset=0)
     await _push(query.message, text, markup)
 
@@ -1286,6 +1319,7 @@ async def reset_home(_, query):
         await _expired(query.message)
         return
     entry["filters"] = dict(_EMPTY_FILTERS)
+    await _refresh_entry(entry)
     text, markup = _render(key, entry, offset=0)
     await _push(query.message, text, markup)
 

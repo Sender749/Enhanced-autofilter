@@ -13,7 +13,7 @@ from pyrogram.errors import UserIsBlocked, RPCError
 from config import ADMINS, REQUEST_CHANNEL, MOVIE_GROUP_LINK
 from datetime import datetime, timezone
 
-from database.alias_db import alias_key, get_alias, save_alias
+from database.alias_db import alias_key, get_alias, save_alias, delete_alias
 from database.client import db
 from database.filters_db import clean_title, display_name, search_files
 from database.request_db import add_request
@@ -155,14 +155,9 @@ async def view_request_callback(bot, query):
     # You can implement additional logic here to show request details
 
 
-@Client.on_callback_query(filters.regex(r"^show_options"))
-async def show_options_callback(bot, query):
-    """Show admin response options for a request."""
-    _, user_id, msg_id = query.data.split("#")
-    chnl_id = query.message.chat.id
-    userid = query.from_user.id
-    
-    buttons = [
+def _option_buttons(user_id, msg_id) -> list:
+    """All the response buttons an admin gets for a request."""
+    return [
         [InlineKeyboardButton("🫤 Already Available", callback_data=f"already_available#{user_id}#{msg_id}"), 
          InlineKeyboardButton("🚫 Not Released Yet", callback_data=f"not_released#{user_id}#{msg_id}")],
         [InlineKeyboardButton("📅 Tell Me Year/Language", callback_data=f"year#{user_id}#{msg_id}"), 
@@ -172,6 +167,93 @@ async def show_options_callback(bot, query):
         [InlineKeyboardButton("📝 Uploaded, Wrong Spelling", callback_data=f"spl_wrong#{user_id}#{msg_id}")],
         [InlineKeyboardButton("💬 Custom Reply", callback_data=f"custom_reply#{user_id}#{msg_id}")]
     ]
+
+
+def _done_markup(label: str, alert_data: str, user_id, msg_id, sent_id: int,
+                 alias_saved: bool = False) -> InlineKeyboardMarkup:
+    """Status button + Back under an answered request. The id of the message sent
+    to the user travels in the button, so Back still works after a restart.
+    alias_saved marks a reply that added a search alias, so Back removes it too."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(label, callback_data=alert_data)],
+        [InlineKeyboardButton("🔙 Back", callback_data=f"reqback#{user_id}#{msg_id}#{sent_id}#{int(alias_saved)}")],
+    ])
+
+
+async def _answer_request(bot, query, template: str, label: str, alert: str):
+    """Shared body of the one-tap response buttons."""
+    _, user_id, msg_id = query.data.split("#")
+    if not await _is_channel_admin(bot, query.message.chat.id, query.from_user.id):
+        return await query.answer("⚠️ Admin only!", show_alert=True)
+
+    request = _requested_name(query.message)
+    await query.answer("Message sent to requester")
+    await query.message.edit_text(f"<s>{html.escape(query.message.text)}</s>")
+    sent_id = await _deliver(
+        bot, int(user_id), template.format(requested_name=request),
+        InlineKeyboardMarkup(_status_rows(query.message.link)),
+    )
+    await query.message.edit_reply_markup(
+        _done_markup(label, f"{alert}#{user_id}", user_id, msg_id, sent_id)
+    )
+
+
+@Client.on_callback_query(filters.regex(r"^reqback#"))
+async def request_back_callback(bot, query):
+    """Admin tapped the wrong button: remove that reply from the user's chat and
+    put the request back with all response buttons."""
+    _, user_id, msg_id, sent_id, *flags = query.data.split("#")
+    if not await _is_channel_admin(bot, query.message.chat.id, query.from_user.id):
+        return await query.answer("⚠️ Admin only!", show_alert=True)
+
+    deleted = True
+    if int(sent_id):
+        try:
+            deleted = bool(await bot.delete_messages(int(user_id), int(sent_id)))
+        except RPCError:
+            deleted = False
+
+    name = re.search(r"User:\s*(.*?)\s*\n", query.message.text or "")
+    name = name.group(1) if name else f"ID: {user_id}"
+    text = REQUEST_RECEIVED_TXT.format(
+        user_mention=f"<a href='tg://user?id={user_id}'>{html.escape(name)}</a>",
+        user_id=user_id,
+        query=_requested_name(query.message),
+    )
+    try:
+        await query.message.edit_text(
+            text, reply_markup=InlineKeyboardMarkup(_option_buttons(user_id, msg_id))
+        )
+    except RPCError:
+        return await query.answer("Couldn't restore the request.", show_alert=True)
+
+    # Only an alias that THIS reply added is removed - never one that already existed.
+    alias_note = ""
+    if flags == ["1"]:
+        try:
+            if await delete_alias(alias_key(_requested_raw(query.message))):
+                alias_note = " Alias removed."
+        except Exception:
+            logger.exception("Could not remove the alias saved by a request reply")
+            alias_note = " The alias could not be removed."
+
+    if deleted:
+        await query.answer("Reply removed." + alias_note + " Choose again.", show_alert=bool(alias_note))
+    else:
+        await query.answer(
+            "Options restored, but the old message couldn't be deleted from the user's chat." + alias_note,
+            show_alert=True,
+        )
+
+
+@Client.on_callback_query(filters.regex(r"^show_options"))
+async def show_options_callback(bot, query):
+    """Show admin response options for a request."""
+    _, user_id, msg_id = query.data.split("#")
+    chnl_id = query.message.chat.id
+    userid = query.from_user.id
+    
+    buttons = _option_buttons(user_id, msg_id)
     
     try:
         st = await bot.get_chat_member(chnl_id, userid)
@@ -186,179 +268,37 @@ async def show_options_callback(bot, query):
 @Client.on_callback_query(filters.regex(r"^not_released"))
 async def not_released_callback(bot, query):
     """Handle 'Not Released Yet' response."""
-    _, user_id, msg_id = query.data.split("#")
-    chnl_id = query.message.chat.id
-    
-    buttons = [[InlineKeyboardButton("🚫 Not Released 🚫", callback_data=f"na_alert#{user_id}")]]
-    btn = [
-        *_status_rows(f"{query.message.link}")
-    ]
-    
-    st = await bot.get_chat_member(chnl_id, query.from_user.id)
-    if st.status in [enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER]:
-        user = await bot.get_users(int(user_id))
-        request = _requested_name(query.message)
-        await query.answer("Message sent to requester")
-        await query.message.edit_text(f"<s>{html.escape(query.message.text)}</s>")
-        await query.message.edit_reply_markup(InlineKeyboardMarkup(buttons))
-        try:
-            await bot.send_message(
-                chat_id=int(user_id), 
-                text=NOT_RELEASED_TXT.format(requested_name=request),
-                reply_markup=InlineKeyboardMarkup(btn)
-            )
-        except UserIsBlocked:
-            pass
-    else:
-        await query.answer("⚠️ Admin only!", show_alert=True)
+    await _answer_request(bot, query, NOT_RELEASED_TXT, "🚫 Not Released 🚫", "na_alert")
 
 
 @Client.on_callback_query(filters.regex(r"^not_available"))
 async def not_available_callback(bot, query):
     """Handle 'Not Available' response."""
-    _, user_id, msg_id = query.data.split("#")
-    chnl_id = query.message.chat.id
-    
-    buttons = [[InlineKeyboardButton("🚫 Not Available 🚫", callback_data=f"hm_alert#{user_id}")]]
-    btn = [
-        *_status_rows(f"{query.message.link}")
-    ]
-    
-    st = await bot.get_chat_member(chnl_id, query.from_user.id)
-    if st.status in [enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER]:
-        user = await bot.get_users(int(user_id))
-        request = _requested_name(query.message)
-        await query.answer("Message sent to requester")
-        await query.message.edit_text(f"<s>{html.escape(query.message.text)}</s>")
-        await query.message.edit_reply_markup(InlineKeyboardMarkup(buttons))
-        try:
-            await bot.send_message(
-                chat_id=int(user_id), 
-                text=NOT_AVAILABLE_TXT.format(requested_name=request),
-                reply_markup=InlineKeyboardMarkup(btn)
-            )
-        except UserIsBlocked:
-            pass
-    else:
-        await query.answer("⚠️ Admin only!", show_alert=True)
+    await _answer_request(bot, query, NOT_AVAILABLE_TXT, "🚫 Not Available 🚫", "hm_alert")
 
 
 @Client.on_callback_query(filters.regex(r"^uploaded"))
 async def uploaded_callback(bot, query):
     """Handle 'Uploaded' response."""
-    _, user_id, msg_id = query.data.split("#")
-    chnl_id = query.message.chat.id
-    
-    buttons = [[InlineKeyboardButton("🙂 Uploaded 🙂", callback_data=f"ul_alert#{user_id}")]]
-    btn = [*_status_rows(f"{query.message.link}")]
-    
-    st = await bot.get_chat_member(chnl_id, query.from_user.id)
-    if st.status in [enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER]:
-        user = await bot.get_users(int(user_id))
-        request = _requested_name(query.message)
-        await query.answer("Message sent to requester")
-        await query.message.edit_text(f"<s>{html.escape(query.message.text)}</s>")
-        await query.message.edit_reply_markup(InlineKeyboardMarkup(buttons))
-        try:
-            await bot.send_message(
-                chat_id=int(user_id), 
-                text=UPLOADED_TXT.format(requested_name=request),
-                reply_markup=InlineKeyboardMarkup(btn)
-            )
-        except UserIsBlocked:
-            pass
-    else:
-        await query.answer("⚠️ Admin only!", show_alert=True)
+    await _answer_request(bot, query, UPLOADED_TXT, "🙂 Uploaded 🙂", "ul_alert")
 
 
 @Client.on_callback_query(filters.regex(r"^already_available"))
 async def already_available_callback(bot, query):
     """Handle 'Already Available' response."""
-    _, user_id, msg_id = query.data.split("#")
-    chnl_id = query.message.chat.id
-    
-    buttons = [[InlineKeyboardButton("🫤 Already Available 🫤", callback_data=f"aa_alert#{user_id}")]]
-    btn = [
-        *_status_rows(f"{query.message.link}")
-    ]
-    
-    st = await bot.get_chat_member(chnl_id, query.from_user.id)
-    if st.status in [enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER]:
-        user = await bot.get_users(int(user_id))
-        request = _requested_name(query.message)
-        await query.answer("Message sent to requester")
-        await query.message.edit_text(f"<s>{html.escape(query.message.text)}</s>")
-        await query.message.edit_reply_markup(InlineKeyboardMarkup(buttons))
-        try:
-            await bot.send_message(
-                chat_id=int(user_id), 
-                text=ALREADY_AVAILABLE_TXT.format(requested_name=request),
-                reply_markup=InlineKeyboardMarkup(btn)
-            )
-        except UserIsBlocked:
-            pass
-    else:
-        await query.answer("⚠️ Admin only!", show_alert=True)
+    await _answer_request(bot, query, ALREADY_AVAILABLE_TXT, "🫤 Already Available 🫤", "aa_alert")
 
 
 @Client.on_callback_query(filters.regex(r"^upload_in"))
 async def upload_in_callback(bot, query):
     """Handle 'Check Your Spelling' response."""
-    _, user_id, msg_id = query.data.split("#")
-    chnl_id = query.message.chat.id
-    
-    buttons = [[InlineKeyboardButton("⚠️ Check Your Spelling ⚠️", callback_data=f"upload_alert#{user_id}")]]
-    btn = [
-        *_status_rows(f"{query.message.link}")
-    ]
-    
-    st = await bot.get_chat_member(chnl_id, query.from_user.id)
-    if st.status in [enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER]:
-        user = await bot.get_users(int(user_id))
-        request = _requested_name(query.message)
-        await query.answer("Message sent to requester")
-        await query.message.edit_text(f"<s>{html.escape(query.message.text)}</s>")
-        await query.message.edit_reply_markup(InlineKeyboardMarkup(buttons))
-        try:
-            await bot.send_message(
-                chat_id=int(user_id), 
-                text=CHECK_SPELLING_TXT.format(requested_name=request),
-                reply_markup=InlineKeyboardMarkup(btn)
-            )
-        except UserIsBlocked:
-            pass
-    else:
-        await query.answer("⚠️ Admin only!", show_alert=True)
+    await _answer_request(bot, query, CHECK_SPELLING_TXT, "⚠️ Check Your Spelling ⚠️", "upload_alert")
 
 
 @Client.on_callback_query(filters.regex(r"^year"))
 async def year_callback(bot, query):
     """Handle 'Tell Me Year/Language' response."""
-    _, user_id, msg_id = query.data.split("#")
-    chnl_id = query.message.chat.id
-    
-    buttons = [[InlineKeyboardButton("⚠️ Tell Me Year/Language ⚠️", callback_data=f"yrs_alert#{user_id}")]]
-    btn = [
-        *_status_rows(f"{query.message.link}")
-    ]
-    
-    st = await bot.get_chat_member(chnl_id, query.from_user.id)
-    if st.status in [enums.ChatMemberStatus.ADMINISTRATOR, enums.ChatMemberStatus.OWNER]:
-        user = await bot.get_users(int(user_id))
-        request = _requested_name(query.message)
-        await query.answer("Message sent to requester")
-        await query.message.edit_text(f"<s>{html.escape(query.message.text)}</s>")
-        await query.message.edit_reply_markup(InlineKeyboardMarkup(buttons))
-        try:
-            await bot.send_message(
-                chat_id=int(user_id), 
-                text=YEAR_LANGUAGE_TXT.format(requested_name=request),
-                reply_markup=InlineKeyboardMarkup(btn)
-            )
-        except UserIsBlocked:
-            pass
-    else:
-        await query.answer("⚠️ Admin only!", show_alert=True)
+    await _answer_request(bot, query, YEAR_LANGUAGE_TXT, "⚠️ Tell Me Year/Language ⚠️", "yrs_alert")
 
 
 # ── Prompt helpers (admin is asked to type something in the request channel) ──
@@ -694,24 +634,25 @@ async def _sender_is_admin(bot, message) -> bool:
     return await _is_channel_admin(bot, message.chat.id, user.id)
 
 
-async def _deliver(bot, user_id: int, text: str, markup) -> bool:
+async def _deliver(bot, user_id: int, text: str, markup) -> int:
+    """-> id of the message sent to the requester, or 0 if it couldn't be sent."""
     try:
-        await bot.send_message(chat_id=user_id, text=text, reply_markup=markup)
-        return True
+        sent = await bot.send_message(chat_id=user_id, text=text, reply_markup=markup)
+        return sent.id
     except UserIsBlocked:
-        return False
+        return 0
     except RPCError:
         logger.exception("Could not deliver request reply to %s", user_id)
-        return False
+        return 0
 
 
-async def _finish_request_message(bot, req_msg, label: str, alert_data: str, note: str = ""):
-    """Strike through the request and replace its buttons with a status button."""
+async def _finish_request_message(bot, req_msg, markup):
+    """Strike through the request and replace its buttons with status + Back."""
     try:
         await bot.edit_message_text(
             req_msg.chat.id, req_msg.id,
-            f"<s>{html.escape(req_msg.text)}</s>" + note,
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=alert_data)]])
+            f"<s>{html.escape(req_msg.text)}</s>",
+            reply_markup=markup
         )
     except RPCError:
         logger.debug("Could not edit request message %s", req_msg.id)
@@ -747,7 +688,7 @@ async def handle_custom_reply_input(bot, message):
                                 "request_msg": req_msg, "prompt_id": prompt_id}
         typed = message.text.strip()
 
-        spelling_note = ""
+        saved_alias = ""
 
         # ── custom reply ────────────────────────────────────────────────
         if prompt_id in _CUSTOM_REPLY_WAIT:
@@ -785,8 +726,8 @@ async def handle_custom_reply_input(bot, message):
             alert = f"ulws_alert#{user_id}"
             learned = await _learn_spelling(_requested_raw(req_msg), typed)
             if learned:
-                spelling_note = (f"\n\n✅ Saved: <code>{html.escape(_requested_raw(req_msg))}</code> → "
-                                 f"<b>{html.escape(learned)}</b> (search alias)")
+                saved_alias = (f"✅ Alias added: <code>{html.escape(_requested_raw(req_msg))}</code> → "
+                               f"<b>{html.escape(learned)}</b>")
 
         # Clean the channel: remove the admin's typed reply and the bot's prompt.
         try:
@@ -795,7 +736,13 @@ async def handle_custom_reply_input(bot, message):
             pass
 
         await _forget_wait(message.chat.id, prompt_id)
-        await _finish_request_message(bot, req_msg, status_label, alert, spelling_note)
+        await _finish_request_message(
+            bot, req_msg,
+            _done_markup(status_label, alert, user_id, data.get("msg_id") or 0, delivered,
+                         alias_saved=bool(saved_alias)),
+        )
+        if saved_alias:
+            await _temp_notice(bot, message.chat.id, saved_alias, seconds=5)
 
         if not delivered:
             await _temp_notice(

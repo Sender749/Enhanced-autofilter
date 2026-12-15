@@ -101,10 +101,14 @@ async def _send_file(bot, user_id: int, doc: dict, remaining: tuple | None = Non
     else:
         caption = FILE_SEND_CAPTION.format(file_name=name)
 
+    settings = await get_settings()
+    # no Fast Download button at all while Download & Watch is switched off
+    markup = start_button_markup(str(doc["_id"])) if settings["dw_enabled"] else None
+
     try:
         sent = await bot.send_cached_media(
             chat_id=user_id, file_id=doc["file_id"], caption=caption,
-            reply_markup=start_button_markup(str(doc["_id"])),
+            reply_markup=markup,
         )
     except RPCError:
         logger.exception("Failed to deliver file %s to %s", doc.get("_id"), user_id)
@@ -113,7 +117,6 @@ async def _send_file(bot, user_id: int, doc: dict, remaining: tuple | None = Non
 
     record_file(user_id, name)          # daily stats (/stats panel)
 
-    settings = await get_settings()
     if settings["file_autodelete_enabled"]:
         asyncio.create_task(_schedule_file_delete(bot, sent, settings["file_autodelete_seconds"]))
 

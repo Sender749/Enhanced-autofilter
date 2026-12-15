@@ -21,7 +21,7 @@ from plugins.verify import handle_notcopy
 from utils import IST, temp
 from strings import (
     START_TXT, PREMIUM_TEXT, HELP_TXT,
-    MYPLAN_ACTIVE_TXT, MYPLAN_NONE_TXT,
+    MYPLAN_ACTIVE_TXT, MYPLAN_NONE_TXT, MYPLAN_PREMIUM_BTN,
     PREMIUM_OWNER_BTN, PREMIUM_MYPLAN_BTN, PREMIUM_BACK_BTN,
     MYPLAN_ALERT_ACTIVE, MYPLAN_ALERT_NONE,
 )
@@ -222,16 +222,43 @@ async def help_cmd(_, message):
     await message.reply_text(HELP_TXT)
 
 
+async def _myplan_page(user_id: int):
+    """-> (text, markup) of the /myplan message. The user id in the button keeps
+    other people in a group from flipping someone else's message."""
+    doc = await get_premium(user_id)
+    if doc:
+        expiry = doc["expiry_time"].astimezone(IST).strftime("%d %b %Y, %I:%M %p IST")
+        text = MYPLAN_ACTIVE_TXT.format(expiry=expiry)
+    else:
+        text = MYPLAN_NONE_TXT
+    markup = InlineKeyboardMarkup([[InlineKeyboardButton(
+        MYPLAN_PREMIUM_BTN, callback_data=f"mp_premium#{user_id}")]])
+    return text, markup
+
+
 @Client.on_message(filters.command("myplan"))
 async def myplan_cmd(_, message):
     if not message.from_user:  # anonymous group admin
         return
-    doc = await get_premium(message.from_user.id)
-    if doc:
-        expiry = doc["expiry_time"].astimezone(IST).strftime("%d %b %Y, %I:%M %p IST")
-        await message.reply_text(MYPLAN_ACTIVE_TXT.format(expiry=expiry))
+    text, markup = await _myplan_page(message.from_user.id)
+    await message.reply_text(text, reply_markup=markup)
+
+
+@Client.on_callback_query(filters.regex(r"^mp_(premium|back)#"))
+async def myplan_pages(bot, query):
+    action, owner = query.data.split("#")
+    if query.from_user.id != int(owner):
+        await query.answer("This isn't your plan. Send /myplan.", show_alert=True)
+        return
+    await query.answer()
+    if action == "mp_premium":
+        await _swap_message(
+            bot, query, PREMIUM_TEXT, _premium_markup(f"mp_back#{owner}"),
+            photo=PREMIUM_PHOTO or None,
+        )
     else:
-        await message.reply_text(MYPLAN_NONE_TXT)
+        text, markup = await _myplan_page(query.from_user.id)
+        await _swap_message(bot, query, text, markup)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -296,11 +323,11 @@ async def welcome_new_members(bot, message):
 # Premium page (callback "premium") — photo + PREMIUM_TEXT (strings.py) + Owner / Back
 # ══════════════════════════════════════════════════════════════════════════════
 
-def _premium_markup() -> InlineKeyboardMarkup:
+def _premium_markup(back: str = "start_back") -> InlineKeyboardMarkup:
     top = [InlineKeyboardButton(PREMIUM_MYPLAN_BTN, callback_data="premium_myplan")]
     if OWNER_LINK:
         top.insert(0, InlineKeyboardButton(PREMIUM_OWNER_BTN, url=OWNER_LINK))
-    return InlineKeyboardMarkup([top, [InlineKeyboardButton(PREMIUM_BACK_BTN, callback_data="start_back")]])
+    return InlineKeyboardMarkup([top, [InlineKeyboardButton(PREMIUM_BACK_BTN, callback_data=back)]])
 
 
 @Client.on_callback_query(filters.regex(r"^premium$"))

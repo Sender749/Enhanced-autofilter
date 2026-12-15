@@ -19,19 +19,15 @@ import logging
 from pyrogram import Client, enums, filters
 from pyrogram.errors import RPCError
 
-from config import (
-    BIN_CHANNEL, FASTDL_ENABLED, STREAM_LINK_TTL_HOURS,
-    STREAM_DAILY_LIMIT, STREAM_PREMIUM_DAILY_LIMIT,
-)
+from config import BIN_CHANNEL, FASTDL_ENABLED, STREAM_LINK_TTL_HOURS
 from database.filters_db import get_file_by_id, display_name
-from database.premium_db import has_premium_access
 from database.stream_db import (
-    get_bin_entry, save_bin_entry, get_daily, increment_daily,
+    get_bin_entry, save_bin_entry, increment_daily, dw_block_reason,
 )
 from fastdl.hosts import choose_host, note_link_issued
 from fastdl.links import build_url, is_video, ready_markup
 from strings import (
-    FILE_NOT_FOUND_TXT, FAST_GENERATING_TXT, FAST_LIMIT_REACHED_TXT,
+    FILE_NOT_FOUND_TXT, FAST_GENERATING_TXT,
     FAST_UNAVAILABLE_TXT, FAST_ERROR_TXT, BIN_USER_INFO_TXT,
 )
 
@@ -164,9 +160,9 @@ async def fast_download(bot, query):
         await _answer(query, "⏳ Working on it...")
         return
 
-    limit = STREAM_PREMIUM_DAILY_LIMIT if await has_premium_access(user.id) else STREAM_DAILY_LIMIT
-    if await get_daily(user.id) >= limit:
-        await _answer(query, FAST_LIMIT_REACHED_TXT.format(limit=limit), True)
+    reason = await dw_block_reason(user.id)
+    if reason:
+        await _answer(query, reason, True)
         return
 
     # Popup first — the user reads it while the link is built in the background.

@@ -36,6 +36,7 @@ from strings import (
     ASK_QUERY_DELAY_PROMPT, QUERY_DELAY_SET_TXT,
     ASK_FILE_DELAY_PROMPT, FILE_DELAY_SET_TXT,
     ASK_FILE_LIMIT_PROMPT, FILE_LIMIT_SET_TXT, FILE_LIMIT_NEEDS_VERIFY_NOTE,
+    DW_MENU_TXT, DW_TIER_TXT, DW_ASK_TXT,
     EXPORT_CAPTIONS_PREPARING, EXPORT_CAPTIONS_CAPTION_TXT, EXPORT_CAPTIONS_EMPTY_TXT,
     BACKFILL_RUNNING, BACKFILL_DONE_TXT,
     MOVIE_UPDATE_MENU_HEADER,
@@ -94,6 +95,8 @@ def build_main_menu(settings: dict) -> InlineKeyboardMarkup:
              f"🔢 File Limit ({settings['file_limit_count']}/day)",
              callback_data="cfg#ask#file_limit",
          )],
+        [InlineKeyboardButton(_status(settings["dw_enabled"]), callback_data="cfg#tg#dw"),
+         InlineKeyboardButton("📥 D&W Limit", callback_data="cfg#m#dw")],
         [InlineKeyboardButton(_status(settings["movie_update_notification"]), callback_data="cfg#tg#movieupd"),
          InlineKeyboardButton("🎬 Movie Updates", callback_data="cfg#m#movieupd")],
         [InlineKeyboardButton(_status(settings["ai_learning_enabled"]), callback_data="cfg#tg#ailearn"),
@@ -103,6 +106,41 @@ def build_main_menu(settings: dict) -> InlineKeyboardMarkup:
          InlineKeyboardButton("📄 Export Queries", callback_data="cfg#qexport")],
         [InlineKeyboardButton("🔁 Backfill Search Index", callback_data="cfg#backfill")],
         [InlineKeyboardButton("❌ Close", callback_data="cfg#close")],
+    ])
+
+
+_DW_TIERS = {"free": ("dw_free_limit", "Free"), "prem": ("dw_premium_limit", "Premium")}
+
+
+def _dw_label(limit: int) -> str:
+    if limit < 0:
+        return "No limit"
+    if limit == 0:
+        return "Closed"
+    return f"{limit}/day"
+
+
+def build_dw_menu(settings: dict):
+    text = DW_MENU_TXT.format(
+        status=_status(settings["dw_enabled"]),
+        free=_dw_label(settings["dw_free_limit"]),
+        premium=_dw_label(settings["dw_premium_limit"]),
+    )
+    return text, InlineKeyboardMarkup([
+        [InlineKeyboardButton("👤 Free", callback_data="cfg#dw#free"),
+         InlineKeyboardButton("💎 Premium", callback_data="cfg#dw#prem")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="cfg#main")],
+    ])
+
+
+def build_dw_tier_menu(settings: dict, tier: str):
+    field, name = _DW_TIERS[tier]
+    text = DW_TIER_TXT.format(tier=name, current=_dw_label(settings[field]))
+    return text, InlineKeyboardMarkup([
+        [InlineKeyboardButton("✏️ Set Limit", callback_data=f"cfg#ask#dw_{tier}")],
+        [InlineKeyboardButton("♾ Remove Limit", callback_data=f"cfg#dwset#{tier}#-1"),
+         InlineKeyboardButton("⛔ Close", callback_data=f"cfg#dwset#{tier}#0")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="cfg#m#dw")],
     ])
 
 
@@ -330,6 +368,7 @@ async def settings_callback(bot, query):
             "query_ad": "query_autodelete_enabled",
             "file_ad": "file_autodelete_enabled",
             "filelimit": "file_limit_enabled",
+            "dw": "dw_enabled",
             "movieupd": "movie_update_notification",
             "autofilter": "autofilter_enabled",
             "pmfilter": "pm_filter_enabled",
@@ -383,9 +422,28 @@ async def settings_callback(bot, query):
             text, markup = await build_premium_menu()
         elif parts[2] == "movieupd":
             text, markup = await build_movie_update_menu(bot, settings)
+        elif parts[2] == "dw":
+            text, markup = build_dw_menu(settings)
         else:
             text, markup = build_verify_menu(settings)
         await query.message.edit_text(text, reply_markup=markup)
+        return
+
+    if action == "dw":  # Free / Premium panel
+        text, markup = build_dw_tier_menu(await get_settings(), parts[2])
+        await query.answer()
+        await query.message.edit_text(text, reply_markup=markup)
+        return
+
+    if action == "dwset":  # Remove limit (-1) / Close (0)
+        tier, value = parts[2], int(parts[3])
+        settings = await update_settings({_DW_TIERS[tier][0]: value})
+        await query.answer("Limit removed." if value < 0 else "Closed.")
+        text, markup = build_dw_tier_menu(settings, tier)
+        try:
+            await query.message.edit_text(text, reply_markup=markup)
+        except RPCError:  # already showing this value
+            pass
         return
 
     if action == "prem_pg":
@@ -535,6 +593,8 @@ async def _show_panel(bot, message, where: str, prefix: str = ""):
         text, markup = await build_index_menu(bot, settings)
     elif where == "movieupd":
         text, markup = await build_movie_update_menu(bot, settings)
+    elif where.startswith("dw_"):
+        text, markup = build_dw_tier_menu(settings, where[3:])
     else:
         text, markup = SETTINGS_MAIN_TXT, build_main_menu(settings)
     try:
@@ -624,8 +684,11 @@ async def _run_ask_number(bot, query, field: str):
         "query_delay": ASK_QUERY_DELAY_PROMPT,
         "file_delay": ASK_FILE_DELAY_PROMPT,
         "file_limit": ASK_FILE_LIMIT_PROMPT,
+        "dw_free": DW_ASK_TXT.format(tier="Free"),
+        "dw_prem": DW_ASK_TXT.format(tier="Premium"),
     }
-    markup = _back_markup("main")
+    back_to = field if field.startswith("dw_") else "main"
+    markup = _back_markup(back_to)
     prompt = await query.message.edit_text(prompts[field], reply_markup=markup)
 
     deadline = time.monotonic() + 120
@@ -635,23 +698,31 @@ async def _run_ask_number(bot, query, field: str):
             bot, query.message.chat.id, query.from_user.id, max(deadline - time.monotonic(), 1),
         )
         if outcome == "cancel":
-            await _show_panel(bot, prompt, "main")
+            await _show_panel(bot, prompt, back_to)
             return
         if outcome == "timeout":
-            await _show_panel(bot, prompt, "main", ASK_NUMBER_TIMEOUT)
+            await _show_panel(bot, prompt, back_to, ASK_NUMBER_TIMEOUT)
             return
 
         raw = (reply.text or "").strip()
         await _safe_delete(reply)                      # read it, then remove it
         if raw.startswith("/"):                        # a command = "never mind"
-            await _show_panel(bot, prompt, "main")
+            await _show_panel(bot, prompt, back_to)
             return
         value = _parse_ask_value(field, raw)
+        if field.startswith("dw_") and value == 0:  # closing has its own button
+            value = None
         if value is None:                              # stay on the prompt, let them retry
             try:
                 await prompt.edit_text(ASK_NUMBER_RETRY + prompts[field], reply_markup=markup)
             except RPCError:
                 pass
+
+    if field.startswith("dw_"):
+        tier = field[3:]
+        await update_settings({_DW_TIERS[tier][0]: value})
+        await _show_panel(bot, prompt, field, "✅ Limit saved.")
+        return
 
     if field == "query_delay":
         settings = await update_settings({"query_autodelete_seconds": value})

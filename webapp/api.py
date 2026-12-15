@@ -21,12 +21,11 @@ from pymongo import DESCENDING, ASCENDING
 from rapidfuzz import process, fuzz
 
 from config import (
-    BIN_CHANNEL, FASTDL_ENABLED, STREAM_DAILY_LIMIT, STREAM_PREMIUM_DAILY_LIMIT,
+    BIN_CHANNEL, FASTDL_ENABLED,
 )
 from database.filters_db import get_file_by_id, display_name
-from database.premium_db import has_premium_access
 from database.request_db import add_request
-from database.stream_db import get_bin_entry, add_usage, get_daily, increment_daily
+from database.stream_db import get_bin_entry, add_usage, increment_daily, dw_block_reason
 from database import trending_db
 from fastdl.hosts import choose_host
 from fastdl.links import build_url, is_video
@@ -384,11 +383,13 @@ async def link(request):
     file_id = str(body.get("file", ""))
     key = (user["id"], file_id)
     hit = _links.get(key)
-    if hit and time.time() - hit[0] < 600:
+    cached = bool(hit and time.time() - hit[0] < 600)
+    # a cached link was already counted, so only on/off and closed apply to it
+    reason = await dw_block_reason(user["id"], check_quota=not cached)
+    if reason:
+        return _json({"error": reason}, 429)
+    if cached:
         return _json(hit[1])
-    limit = STREAM_PREMIUM_DAILY_LIMIT if await has_premium_access(user["id"]) else STREAM_DAILY_LIMIT
-    if await get_daily(user["id"]) >= limit:
-        return _json({"error": f"Daily link limit reached ({limit}). Try again tomorrow."}, 429)
     doc = await get_file_by_id(file_id)
     if not doc:
         return _json({"error": "File not found."}, 404)

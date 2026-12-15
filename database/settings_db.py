@@ -13,7 +13,10 @@ per-request DB cost no matter how many features are toggled on.
 import logging
 
 from database.client import db
-from config import CHANNELS, FETCH_MOVIE_UPDATE, ENABLE_PM_SEARCH
+from config import (
+    CHANNELS, FETCH_MOVIE_UPDATE, ENABLE_PM_SEARCH,
+    STREAM_DAILY_LIMIT, STREAM_PREMIUM_DAILY_LIMIT,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +53,10 @@ DEFAULTS = {
     "file_autodelete_seconds": 600,
     "file_limit_enabled": False,
     "file_limit_count": 2,
+    # Download & Watch. Limits are links per day: -1 = no limit, 0 = closed.
+    "dw_enabled": True,
+    "dw_free_limit": STREAM_DAILY_LIMIT,
+    "dw_premium_limit": STREAM_PREMIUM_DAILY_LIMIT,
     "movie_update_notification": True,
     "autofilter_enabled": True,   # False -> bot replies "under maintenance" instead of searching
     # False -> typed queries in the bot's DM are NOT searched; the user is sent to

@@ -103,6 +103,7 @@ VERIFY_EXPIRED_TXT = "⚠️ This verification link has expired or was already u
 # ── Premium ────────────────────────────────────────────────────────────────────
 MYPLAN_ACTIVE_TXT = "💎 <b>You have an active premium plan.</b>\n\n⌛ Expires: <code>{expiry}</code>"
 MYPLAN_NONE_TXT = "You don't have an active premium plan."
+MYPLAN_PREMIUM_BTN = "💎 ᴘʀᴇᴍɪᴜᴍ"
 PREMIUM_ADDED_TXT = "✅ Premium granted to <code>{user_id}</code> until <code>{expiry}</code>."
 PREMIUM_REMOVED_TXT = "✅ Premium removed from <code>{user_id}</code>."
 PREMIUM_NOT_FOUND_TXT = "That user doesn't have an active premium plan."
@@ -169,6 +170,20 @@ ASK_FILE_LIMIT_PROMPT = "Send how many free files a non-premium user can get per
 FILE_LIMIT_SET_TXT = "✅ Free daily file limit set to <code>{count}</code>."
 FILE_LIMIT_NEEDS_VERIFY_NOTE = "\n\n⚠️ File limit only takes effect while <b>Verification</b> is also on — it's currently off, so this has no effect yet."
 
+# ── Download & Watch limits (/settings -> D&W Limit) ──────────────────────────
+DW_MENU_TXT = (
+    "📥 <b>Download & Watch Limit</b>\n\n"
+    "Status: {status}\n"
+    "Free users: <b>{free}</b>\n"
+    "Premium users: <b>{premium}</b>\n\n"
+    "Choose whose limit you want to change."
+)
+DW_TIER_TXT = "📥 <b>{tier} users</b>\n\nCurrent: <b>{current}</b>"
+DW_ASK_TXT = "Send how many files {tier} users can download/watch per day (1 or more, e.g. <code>5</code>)."
+DW_DISABLED_TXT = "⚠️ Download & Watch is turned off right now."
+DW_FREE_CLOSED_TXT = "🔒 Download & Watch is only for Premium users. Send /myplan to see Premium."
+DW_PREMIUM_CLOSED_TXT = "🔒 Download & Watch is closed for Premium users right now."
+
 # ── Movie Update Notification (settings panel) ────────────────────────────────
 MOVIE_UPDATE_MENU_HEADER = (
     "🎬 <b>Movie Update Notifications</b>\n\n"
@@ -205,8 +220,7 @@ REQUEST_RECEIVED_TXT = (
     "#FILE_REQUEST\n\n"
     "👤 User: {user_mention}\n"
     "🆔 ID: <code>{user_id}</code>\n"
-    "🔍 Query: <code>{query}</code>\n\n"
-    "Please check if this file is available and add it to the database."
+    "🔍 Query: <code>{query}</code>"
 )
 REQUEST_NOT_CONFIGURED_TXT = "⚠️ Request feature is not configured by admin."
 REQUEST_BTN_TXT = "📮 Request to Admin"

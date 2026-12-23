@@ -10,6 +10,7 @@ Pure functions, no I/O.
 """
 import html
 import re
+import unicodedata
 
 P_SE = re.compile(
     r"\bS(?:eason)?\s*0*(\d{1,2})\s*[\[\(\-]?\s*E(?:p(?:isodes?)?)?\.?\s*0*(\d{1,4})"
@@ -29,21 +30,42 @@ P_STOP = re.compile(
     r"[\(\[]|\b(19[2-9]\d|20[0-3]\d)\b|\b\d{3,4}p\b|\b(x26[45]|hevc|h\.?26[45]|web[- ]?dl|web[- ]?rip|"
     r"hd[- ]?rip|blu[- ]?ray|bdrip|hdts|hdtc|hdcam|dvdrip|nf|amzn|dual|multi|hindi|english|tamil|telugu|"
     r"korean|japanese|punjabi|chinese|bengali|marathi|malayalam|kannada|thai|turkish|spanish|german|french|"
-    r"web series|uncut|unrated|dubbed|subbed|esubs?|msubs?)\b", re.I)
+    r"web series|uncut|unrated|dubbed|subbed|esubs?|msubs?|mkv|mp4|avi|webm|m4v)\b", re.I)
 LANGS = ["hindi","english","tamil","telugu","korean","japanese","punjabi","chinese","bengali","marathi",
          "malayalam","kannada","thai","turkish","spanish","german","french","urdu"]
 
 
 def clean(raw):
-    s = html.unescape(raw)
+    s = unicodedata.normalize("NFKC", html.unescape(raw))  # turns styled letters (𝙷𝚈𝙿𝙴𝚁) into plain ones
     s = re.sub(r"[\u3164\u200b-\u200f\u2060\ufeff]", " ", s)
     s = re.sub(r"<[^>]+>", " ", s)
+    for _ in range(2):  # leading release-group tags: "[TG] Movie ...", "[HDHub4u.com] Movie ..."
+        s = re.sub(r"^\s*\[[^\]]{0,30}\][\s.\-_]*", "", s)
     s = re.sub(r"[^\w\s\.\-\[\]\(\)&+:,'’!]", " ", s)
     s = s.replace("_", " ")
     if s.count(".") >= 3 and s.count(" ") < 3:
         s = s.replace(".", " ")
     s = re.sub(r"(?<=\w)\.(?=\])", " ", s)
     return re.sub(r"\s+", " ", s).strip()
+
+
+def _cut_title(text: str) -> str:
+    """Cut a title at the first language / quality / year / codec / extension token."""
+    m2 = P_STOP.search(text)
+    cut = text
+    if m2 and m2.start() > 0:
+        cut = text[:m2.start()]
+    elif m2 and m2.start() == 0:
+        rest = text
+        while True:  # leading language/quality words ("Hindi Dubbed South Movie 2025"): drop them, then cut
+            m3 = P_STOP.match(rest)
+            if not m3 or m3.end() == 0:
+                break
+            rest = rest[m3.end():].lstrip(" -.:~")
+        m4 = P_STOP.search(rest)
+        cut = rest[:m4.start()] if m4 and m4.start() > 0 else rest
+    title = re.sub(r"\s+", " ", cut).strip(" -•:~.[]()")
+    return re.sub(r"^(S\d+\s*)+", "", title).strip(" -•:~.")
 
 
 def parse(raw):
@@ -122,27 +144,21 @@ def parse(raw):
     if r["ep_from"] is not None and r["ep_from"] >= 100:
         r["flags"].append("absolute_numbering")
 
-    # title
-    tt = t
-    for a, b in sorted(spans, reverse=True):
-        tt = tt[:a] + " " + tt[b:]
-    tt = re.sub(r"\bWeb Series\b", " ", tt, flags=re.I)
-    tt = re.sub(r"\s+", " ", tt).strip(" -•:~.")
-    m2 = P_STOP.search(tt)
-    cut = tt
-    if m2 and m2.start() > 0:
-        cut = tt[:m2.start()]
-    elif m2 and m2.start() == 0:
-        rest = tt
-        while True:  # leading language/quality words ("Hindi Dubbed South Movie 2025"): drop them, then cut
-            m3 = P_STOP.match(rest)
-            if not m3 or m3.end() == 0:
-                break
-            rest = rest[m3.end():].lstrip(" -.:~")
-        m4 = P_STOP.search(rest)
-        cut = rest[:m4.start()] if m4 and m4.start() > 0 else rest
-    title = re.sub(r"\s+", " ", cut).strip(" -•:~.[]()")
-    title = re.sub(r"^(S\d+\s*)+", "", title).strip(" -•:~.")
+    # title: for series captions the name is what comes BEFORE the season/episode marker
+    # ("Young Sheldon S02E13 A Nuclear Reactor..." -> "Young Sheldon"); only when the marker
+    # opens the caption do we fall back to the text after it.
+    title = ""
+    if spans:
+        before = re.sub(r"\s+", " ", t[:min(a for a, _ in spans)]).strip(" -•:~.")
+        if len(re.sub(r"[\W_]", "", before)) >= 2:
+            title = _cut_title(before)
+    if not title:
+        tt = t
+        for a, b in sorted(spans, reverse=True):
+            tt = tt[:a] + " " + tt[b:]
+        tt = re.sub(r"\bWeb Series\b", " ", tt, flags=re.I)
+        tt = re.sub(r"\s+", " ", tt).strip(" -•:~.")
+        title = _cut_title(tt)
     r["title"] = title
     ym = P_YEAR.search(t)
     r["year"] = ym.group(1) if ym else None
@@ -186,7 +202,7 @@ def category(r):
 
 
 def key(r):
-    k = re.sub(r"[^a-z0-9]", "", re.sub(r"^the\s+", "", r["title"].lower()))
+    k = re.sub(r"[\W_]+", "", re.sub(r"^the\s+", "", r["title"].lower()))
     return k if r["is_series"] else k + (r["year"] or "")
 
 

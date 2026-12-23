@@ -94,9 +94,10 @@ async function api(path, body){
 }
 function toast(m){ const t=document.createElement("div"); t.className="toast"; t.textContent=m; document.body.append(t); setTimeout(()=>t.remove(),2800); }
 
+const posterUrl = (p, size) => p[0] === "/" ? TMDB + size + p : p;   // TMDB path or full URL
 function card(t){
   const fb = t.poster ? "" : `<span class="ini">${esc((t.name||"?")[0].toUpperCase())}</span><span class="nm">${esc(t.name)}</span>`;
-  const img = t.poster ? `<img loading="lazy" decoding="async" alt="" src="${TMDB}w185${t.poster}" srcset="${TMDB}w185${t.poster} 1x,${TMDB}w342${t.poster} 2x">` : "";
+  const img = t.poster ? `<img loading="lazy" decoding="async" alt="" src="${posterUrl(t.poster,"w185")}"${t.poster[0]==="/" ? ` srcset="${TMDB}w185${t.poster} 1x,${TMDB}w342${t.poster} 2x"` : ""}>` : "";
   const st = t.poster ? "" : `style="background:${colorOf(t.name)}"`;
   return `<div class="card" data-id="${esc(t.id)}"><div class="pc ${t.poster?"":"fb"}" ${st}>${img}${t.new?'<span class="tag">NEW</span>':""}${t.quality?`<span class="q">${esc(t.quality)}</span>`:""}${fb}</div><div class="ct">${esc(t.name)}${t.year?` (${esc(t.year)})`:""}</div></div>`;
 }

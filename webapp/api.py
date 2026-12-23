@@ -82,6 +82,10 @@ async def _rows(query: dict, sort: str, limit: int = 20, skip: int = 0, directio
     return [_card(t) async for t in cur]
 
 
+# Home rows only show titles that have a poster. "View all" and search still list every title.
+_HAS_POSTER = {"poster": {"$nin": [None, ""]}}
+
+
 def _categories() -> dict:
     """key -> (title, mongo query, sort field). Home rows and their "View all" pages share these,
     so a row and its full list can never disagree."""
@@ -176,7 +180,7 @@ async def _home_data():
     keys = list(cats)
     results = await asyncio.gather(
         hero_rows(), _cached("trending", 600, _trending),
-        *(_rows(cats[k][1], cats[k][2]) for k in keys))
+        *(_rows({**cats[k][1], **_HAS_POSTER}, cats[k][2]) for k in keys))  # home rows: poster titles only
     hero, trending, rows = results[0], results[1], dict(zip(keys, results[2:]))
     order = ["recent", "released", "trending", "movies", "series", "anime", "hindi", "punjabi"]
     out = []
@@ -195,7 +199,7 @@ async def _trending() -> list:
         toks = tokens(d.get("name", ""))
         if not toks:
             return None
-        return await titles.find_one({"words": {"$all": toks[:4]}}, _FIELDS, sort=[("last_indexed_at", -1)])
+        return await titles.find_one({"words": {"$all": toks[:4]}, **_HAS_POSTER}, _FIELDS, sort=[("last_indexed_at", -1)])
 
     found = await asyncio.gather(*(one(d) for d in docs))
     out, seen = [], set()

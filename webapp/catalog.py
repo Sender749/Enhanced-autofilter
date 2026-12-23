@@ -20,7 +20,7 @@ import aiohttp
 from pymongo import ASCENDING, DESCENDING, ReplaceOne, UpdateOne
 from rapidfuzz import fuzz
 
-from config import TMDB_API_KEY
+from config import TMDB_API_KEY, OMDB_API_KEY
 from database.client import db
 from database.filters_db import files, display_name
 from webapp.parser import parse, key as title_key, category
@@ -32,7 +32,7 @@ titles = db["webapp_titles"]
 state = db["webapp_state"]
 lists = db["webapp_lists"]
 
-_WORD = re.compile(r"[a-z0-9]+")
+_WORD = re.compile(r"[^\W_]+")  # letters/digits of any script
 _GENRES = {
     28: "Action", 12: "Adventure", 16: "Animation", 35: "Comedy", 80: "Crime", 99: "Documentary",
     18: "Drama", 10751: "Family", 14: "Fantasy", 36: "History", 27: "Horror", 10402: "Music",
@@ -144,6 +144,11 @@ async def sync(full: bool = False, batch: int = 1000, rematch: bool = False) -> 
                 await flush()
                 await asyncio.sleep(0)
         await flush()
+        if full:
+            valid = await items.distinct("tkey")
+            gone = await titles.delete_many({"_id": {"$nin": valid}})
+            if gone.deleted_count:
+                logger.info("Web app catalog: removed %s outdated title cards.", gone.deleted_count)
         await state.update_one({"_id": "sync"}, {"$set": {"last_ts": newest, "ran_at": time.time()}}, upsert=True)
         if total:
             logger.info("Web app catalog sync: %s files processed.", total)
@@ -191,20 +196,40 @@ def _norm(s: str) -> str:
     return " ".join(tokens(s))
 
 
-async def _tmdb_match(session: aiohttp.ClientSession, name: str, year: str | None, kind: str):
-    params = {"api_key": TMDB_API_KEY, "query": name, "include_adult": "false"}
-    if year and kind == "movie":
-        params["year"] = year
-    async with session.get("https://api.themoviedb.org/3/search/multi", params=params) as r:
-        if r.status != 200:
-            return "error"
-        data = await r.json()
-    results = [x for x in data.get("results", []) if x.get("media_type") in ("movie", "tv")]
+META_V = 2  # bump to make every "no poster found" title get another try with a better matcher
+_PART = re.compile(r"\b(part|chapter|vol(?:ume)?|season)\s*\d+\b", re.I)
+
+
+def _variants(name: str) -> list:
+    """Names to try, best first: the full name, the part before " - " / ": ", then shorter prefixes.
+    Captions often leave an episode or subtitle after the real title ("Nip Tuck Schönheit hat ihren Preis")."""
+    words = name.split()
+    out = [name]
+    for sep in (" - ", ": ", " – "):
+        if sep in name:
+            out.append(name.split(sep)[0].strip())
+    stripped = _PART.sub("", name).strip()
+    if stripped and stripped != name:
+        out.append(stripped)
+    n = len(words)
+    for k in sorted({n - 1, n - 2, 4, 3, 2} & set(range(2, n)), reverse=True):
+        out.append(" ".join(words[:k]))
+    seen, res = set(), []
+    for v in out:
+        if v and _norm(v) and _norm(v) not in seen:
+            seen.add(_norm(v))
+            res.append(v)
+    return res[:6]
+
+
+def _pick(results: list, q: str, year, kind: str):
     want = "movie" if kind == "movie" else "tv"
     best, best_score = None, 0
     for x in results[:8]:
-        cand = x.get("title") or x.get("name") or ""
-        score = fuzz.ratio(_norm(name), _norm(cand))
+        if x.get("media_type") not in ("movie", "tv"):
+            continue
+        cands = [x.get("title"), x.get("name"), x.get("original_title"), x.get("original_name")]
+        score = max((fuzz.ratio(_norm(q), _norm(c)) for c in cands if c), default=0)
         date = x.get("release_date") or x.get("first_air_date") or ""
         if x.get("media_type") != want:
             score -= 12
@@ -224,18 +249,89 @@ async def _tmdb_match(session: aiohttp.ClientSession, name: str, year: str | Non
     return best
 
 
+async def _search(session: aiohttp.ClientSession, q: str, year, kind: str):
+    endpoints = ["multi"] + (["movie"] if kind == "movie" and year else [])
+    for ep in endpoints:
+        params = {"api_key": TMDB_API_KEY, "query": q, "include_adult": "false"}
+        if ep == "movie":
+            params["year"] = year
+        async with session.get(f"https://api.themoviedb.org/3/search/{ep}", params=params) as r:
+            if r.status != 200:
+                return "error"
+            data = await r.json()
+        results = data.get("results", [])
+        if ep == "movie":
+            for x in results:
+                x["media_type"] = "movie"
+        m = _pick(results, q, year, kind)
+        if m:
+            return m
+    return None
+
+
+async def _tmdb_match(session: aiohttp.ClientSession, name: str, year, kind: str):
+    if not _norm(name):
+        return None
+    for q in _variants(name):
+        m = await _search(session, q, year, kind)
+        if m == "error":
+            return "error"
+        if m:
+            return m
+    return None
+
+
+async def _omdb_match(session: aiohttp.ClientSession, name: str, year, kind: str):
+    """Fallback when TMDB has nothing: OMDb (IMDb data) can still give a poster."""
+    for q in _variants(name)[:2]:
+        params = {"apikey": OMDB_API_KEY, "t": q, "plot": "short", "type": "movie" if kind == "movie" else "series"}
+        if year and kind == "movie":
+            params["y"] = year
+        async with session.get("https://www.omdbapi.com/", params=params) as r:
+            if r.status != 200:
+                continue
+            d = await r.json(content_type=None)
+        poster = d.get("Poster")
+        if d.get("Response") == "True" and poster and poster != "N/A" and fuzz.ratio(_norm(q), _norm(d.get("Title", ""))) >= 80:
+            return d
+    return None
+
+
 async def _enrich_one(session, t: dict):
     try:
         m = await _tmdb_match(session, t["name"], t.get("year"), t.get("kind", "movie"))
+        om = None
+        if m is None:
+            om = await _omdb_match(session, t["name"], t.get("year"), t.get("kind", "movie"))
     except Exception:
-        logger.warning("TMDB lookup failed for %r", t["name"], exc_info=True)
+        logger.warning("Poster lookup failed for %r", t["name"], exc_info=True)
         return False
     if m == "error":
         return False
-    if m is None:
+    if m is None and om is None:
         await titles.update_one({"_id": t["_id"]}, {"$set": {
-            "meta_status": "none", "meta_at": time.time(), "rematch": False,
+            "meta_status": "none", "meta_v": META_V, "meta_at": time.time(), "rematch": False,
             "poster": None, "backdrop": None, "overview": None, "rating": None}})
+        return True
+    if m is None:  # OMDb result: poster is a full URL, no backdrop
+        try:
+            release_ts = time.mktime(time.strptime(om.get("Released", ""), "%d %b %Y"))
+        except Exception:
+            release_ts = None
+        try:
+            rating = round(float(om.get("imdbRating")), 1)
+        except Exception:
+            rating = None
+        upd = {
+            "meta_status": "ok", "meta_v": META_V, "meta_at": time.time(), "rematch": False, "tmdb_id": None,
+            "poster": om["Poster"], "backdrop": None,
+            "overview": (om.get("Plot") if om.get("Plot") != "N/A" else "")[:600], "rating": rating,
+            "genres": [g.strip() for g in (om.get("Genre") or "").split(",") if g.strip() and g != "N/A"][:3],
+            "release_date": None, "display_name": om.get("Title") or t["name"],
+        }
+        if release_ts:
+            upd["release_ts"] = release_ts
+        await titles.update_one({"_id": t["_id"]}, {"$set": upd})
         return True
     date = m.get("release_date") or m.get("first_air_date") or ""
     try:
@@ -250,8 +346,8 @@ async def _enrich_one(session, t: dict):
             release_ts = ys
     genres = [_GENRES[g] for g in (m.get("genre_ids") or []) if g in _GENRES][:3]
     upd = {
-        "meta_status": "ok", "meta_at": time.time(), "rematch": False, "tmdb_id": m.get("id"),
-        "poster": m.get("poster_path"), "backdrop": m.get("backdrop_path"),
+        "meta_status": "ok", "meta_v": META_V, "meta_at": time.time(), "rematch": False, "tmdb_id": m.get("id"),
+        "poster": m.get("poster_path") or m.get("backdrop_path"), "backdrop": m.get("backdrop_path"),
         "overview": (m.get("overview") or "")[:600], "rating": round(m.get("vote_average") or 0, 1),
         "genres": genres, "release_date": date or None,
         "display_name": m.get("title") or m.get("name") or t["name"],
@@ -267,7 +363,8 @@ async def _enrich_one(session, t: dict):
 
 async def enrich_once(limit: int = 40, parallel: int = 8) -> int:
     """Look up posters for pending titles, `parallel` at a time (TMDB allows far more)."""
-    cur = titles.find({"$or": [{"meta_status": "pending"}, {"rematch": True}]}, {"name": 1, "year": 1, "kind": 1}) \
+    cur = titles.find({"$or": [{"meta_status": "pending"}, {"rematch": True},
+                         {"meta_status": "none", "meta_v": {"$ne": META_V}}]}, {"name": 1, "year": 1, "kind": 1}) \
         .sort("last_indexed_at", DESCENDING).limit(limit)
     todo = [t async for t in cur]
     if not todo:

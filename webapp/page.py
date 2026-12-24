@@ -53,7 +53,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 .fr .t{flex:1;min-width:0}.fr .t b{font-weight:500;font-size:13px}.fr .t i{display:block;font-style:normal;font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ic{width:34px;height:34px;border-radius:7px;background:var(--s2);display:flex;align-items:center;justify-content:center}
 .ic svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.ep{border-top:1px solid var(--line);padding:11px 0;display:flex;justify-content:space-between;cursor:pointer}
+.fr{cursor:pointer}.fr:active{background:var(--s1)}.ep{border-top:1px solid var(--line);padding:11px 0;display:flex;justify-content:space-between;cursor:pointer}
 .ep small{color:var(--mut)}
 .back{position:absolute;top:12px;left:12px;width:36px;height:36px;border-radius:50%;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:2}
 .pl{position:fixed;inset:0;background:#000;z-index:20;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0)}
@@ -105,14 +105,28 @@ const skel = () => `<div class="sk"><div class="h" style="opacity:.0">.</div><di
 app.addEventListener("click", e => { const c = e.target.closest(".card"); if (c) openTitle(c.dataset.id); });
 
 /* ── navigation ── */
-let stack = [], tab = "home", homeData = null;
+let stack = [], saved = [], tab = "home", homeData = null;
 const NAV = [["home","Home","home"],["search","Search","search"],["list","My list","list"],["trend","Trending","fire"]];
 function renderNav(){ $("#nav").innerHTML = NAV.map(([k,l,i])=>`<button data-k="${k}" class="${tab===k?"on":""}">${svg(i)}${l}</button>`).join(""); }
-$("#nav").onclick = e => { const b=e.target.closest("button"); if(b){ stack=[]; go(b.dataset.k); } };
+$("#nav").onclick = e => { const b=e.target.closest("button"); if(b){ stack=[]; saved=[]; go(b.dataset.k); } };
 function go(k, arg){ tab = k; renderNav(); tg.BackButton && tg.BackButton.hide(); window.scrollTo(0,0);
   ({home:viewHome,search:viewSearch,list:viewList,trend:viewTrend})[k](arg); }
-function pushView(fn){ stack.push(fn); tg.BackButton && tg.BackButton.show(); window.scrollTo(0,0); fn(); }
-function back(){ stack.pop(); if (stack.length){ stack[stack.length-1](); } else { go(tab); } }
+// Opening a page parks the current one (its DOM is moved aside, not rebuilt), so Back
+// returns to exactly the same place: same scroll position, same rows, same results.
+function pushView(fn){
+  const frag = document.createDocumentFragment();
+  while (app.firstChild) frag.appendChild(app.firstChild);
+  saved.push({frag, y: window.scrollY, tab});
+  stack.push(fn); tg.BackButton && tg.BackButton.show(); window.scrollTo(0,0); fn();
+}
+function back(){
+  stack.pop();
+  const v = saved.pop();
+  if (!v) { go(tab); return; }
+  app.innerHTML = ""; app.appendChild(v.frag);
+  if (!stack.length && tg.BackButton) tg.BackButton.hide();
+  window.scrollTo(0, v.y); requestAnimationFrame(() => window.scrollTo(0, v.y));
+}
 tg.BackButton && tg.BackButton.onClick(back);
 
 /* ── home ── */
@@ -236,7 +250,7 @@ function fileRow(f){
   FILES[f.id] = f;
   const meta = [f.quality, ...f.langs.map(l=>l[0].toUpperCase()+l.slice(1))].filter(Boolean).join(" · ");
   return `<div class="fr" data-f="${f.id}"><div class="t"><b>${esc(meta||"File")}</b><i>${fmt(f.size)}${f.size?" · ":""}${esc(f.label)}</i></div>
-   ${f.video?`<button class="ic" data-a="play">${svg("play")}</button>`:""}<button class="ic" data-a="dl">${svg("dl")}</button><button class="ic" data-a="dm" style="color:var(--tg)">${svg("tg")}</button></div>`;
+   <span class="ic" style="color:var(--tg)">${svg("tg")}</span></div>`;
 }
 async function loadSeason(id, n){
   const el = $("#eps"); el.innerHTML = '<div class="spin">Loading…</div>';
@@ -247,33 +261,28 @@ async function loadSeason(id, n){
   el.innerHTML = (eps + comb + sec("Full season", r.packs) + sec("Extras", r.extras)) || '<div class="muted">No files for this season.</div>';
   el.onclick = e => { const ep = e.target.closest(".ep"); if(ep){ const b=$("#e"+ep.dataset.e); b.hidden=!b.hidden; } };
 }
-document.addEventListener("click", async e => {
-  const b = e.target.closest(".fr button"); if(!b) return;
-  const f = FILES[b.closest(".fr").dataset.f], a = b.dataset.a;
-  try {
-    if (a === "dm") { toast("Sending…"); const r = await api("/api/send",{file:f.id}); openBot(r.bot); }
-    else { toast("Preparing link…"); const l = await api("/api/link",{file:f.id});
-      if (a === "dl") (tg.openLink ? tg.openLink(l.download) : window.open(l.download)); else player(l); }
-  } catch(err){ toast(err.message); }
+// Tapping a file sends it to the bot chat and takes the user there.
+let BOT = "";
+api("/api/config").then(c => BOT = c.bot || "").catch(() => {});
+document.addEventListener("click", e => {
+  const row = e.target.closest(".fr"); if (!row || row.dataset.busy) return;
+  const f = FILES[row.dataset.f]; if (!f) return;
+  row.dataset.busy = "1"; setTimeout(() => delete row.dataset.busy, 4000);
+  sendToBot(f);
 });
+async function sendToBot(f){
+  toast("Sending to the bot…");
+  const req = api("/api/send", {file: f.id}).then(r => ({r}), err => ({err}));
+  // Go to the chat right away; only wait briefly so an immediate error can still be shown.
+  const first = await Promise.race([req, new Promise(res => setTimeout(() => res(null), BOT ? 1200 : 6000))]);
+  if (first && first.err) { toast(first.err.message); return; }
+  openBot((first && first.r && first.r.bot) || BOT);
+}
 function openBot(bot){
   const url = "https://t.me/" + bot;
   if (tg.openTelegramLink) tg.openTelegramLink(url); else window.open(url, "_blank");
   // Leave the app so the user lands in the bot chat where the file arrives.
   setTimeout(() => { try { tg.close && tg.close(); } catch(e){} }, 350);
-}
-function player(l){
-  const d = document.createElement("div"); d.className = "pl";
-  const mx = l.watch ? `intent:${l.stream.split("://")[1]}#Intent;scheme=${l.stream.split("://")[0]};package=com.mxtech.videoplayer.ad;type=video/*;end` : "";
-  d.innerHTML = `<div class="bar"><span>${esc(l.name)}</span><button class="btn b2" style="flex:none;padding:8px 14px" id="x">Close</button></div>
-   <video controls autoplay playsinline src="${esc(l.stream)}"></video>
-   <div class="alt"><div class="muted" style="width:100%;padding:0">If the video won't play here (some MKV audio formats), use an external player:</div>
-   <a class="btn b2" href="vlc://${esc(l.stream)}">VLC</a><a class="btn b2" href="${esc(mx)}">MX Player</a>
-   <button class="btn b2" id="ow">Player page</button><button class="btn b1" id="od">Download</button></div>`;
-  document.body.append(d);
-  d.querySelector("#x").onclick = () => d.remove();
-  d.querySelector("#ow").onclick = () => tg.openLink ? tg.openLink(l.watch) : window.open(l.watch);
-  d.querySelector("#od").onclick = () => tg.openLink ? tg.openLink(l.download) : window.open(l.download);
 }
 
 go("home");

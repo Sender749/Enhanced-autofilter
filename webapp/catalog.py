@@ -222,26 +222,37 @@ def _variants(name: str) -> list:
     return res[:6]
 
 
-def _pick(results: list, q: str, year, kind: str):
+def _pick(results: list, q: str, year, kind: str, strict: bool = False):
+    """Best TMDB result for a name. When the caption has a year it must fit:
+    a film from another year is a different film; a series can't start after the caption year.
+    Without a year only the name counts. strict=True (a shortened name) demands a near-exact name."""
     want = "movie" if kind == "movie" else "tv"
+    y = int(year) if year and str(year).isdigit() else None
     best, best_score = None, 0
-    for x in results[:8]:
-        if x.get("media_type") not in ("movie", "tv"):
+    for x in results[:10]:
+        mt = x.get("media_type")
+        if mt not in ("movie", "tv"):
             continue
         cands = [x.get("title"), x.get("name"), x.get("original_title"), x.get("original_name")]
-        score = max((fuzz.ratio(_norm(q), _norm(c)) for c in cands if c), default=0)
-        date = x.get("release_date") or x.get("first_air_date") or ""
-        if x.get("media_type") != want:
-            score -= 12
-        if year and date.startswith(str(year)):
-            score += 8
-        cy = int(date[:4]) if date[:4].isdigit() else None
-        if year and str(year).isdigit() and cy:  # reject remakes / same-name titles from the wrong year
-            y = int(year)
-            if want == "movie" and abs(cy - y) > 1:
-                score -= 30
-            elif want == "tv" and cy > y + 1:
-                score -= 30
+        name_score = max((fuzz.ratio(_norm(q), _norm(c)) for c in cands if c), default=0)
+        if strict and name_score < 88:
+            continue
+        score = name_score - (12 if mt != want else 0)
+        if y:
+            date = x.get("release_date") or x.get("first_air_date") or ""
+            cy = int(date[:4]) if date[:4].isdigit() else None
+            if cy is None:
+                score -= 10
+            elif mt == "movie":
+                d = abs(cy - y)
+                if d > 1:
+                    continue
+                score += 10 if d == 0 else -3
+            else:
+                if cy > y + 1:
+                    continue
+                if cy == y:
+                    score += 10
         if score > best_score:
             best, best_score = x, score
     if not best or best_score < 80 or not (best.get("poster_path") or best.get("backdrop_path")):
@@ -249,8 +260,9 @@ def _pick(results: list, q: str, year, kind: str):
     return best
 
 
-async def _search(session: aiohttp.ClientSession, q: str, year, kind: str):
-    endpoints = ["multi"] + (["movie"] if kind == "movie" and year else [])
+async def _search(session: aiohttp.ClientSession, q: str, year, kind: str, strict: bool = False):
+    # With a year, ask TMDB's movie search for that year first: it is the most precise.
+    endpoints = ["movie", "multi"] if (kind == "movie" and year) else ["multi"]
     for ep in endpoints:
         params = {"api_key": TMDB_API_KEY, "query": q, "include_adult": "false"}
         if ep == "movie":
@@ -263,7 +275,7 @@ async def _search(session: aiohttp.ClientSession, q: str, year, kind: str):
         if ep == "movie":
             for x in results:
                 x["media_type"] = "movie"
-        m = _pick(results, q, year, kind)
+        m = _pick(results, q, year, kind, strict)
         if m:
             return m
     return None
@@ -273,7 +285,7 @@ async def _tmdb_match(session: aiohttp.ClientSession, name: str, year, kind: str
     if not _norm(name):
         return None
     for q in _variants(name):
-        m = await _search(session, q, year, kind)
+        m = await _search(session, q, year, kind, strict=(q != name))
         if m == "error":
             return "error"
         if m:
@@ -293,6 +305,10 @@ async def _omdb_match(session: aiohttp.ClientSession, name: str, year, kind: str
             d = await r.json(content_type=None)
         poster = d.get("Poster")
         if d.get("Response") == "True" and poster and poster != "N/A" and fuzz.ratio(_norm(q), _norm(d.get("Title", ""))) >= 80:
+            oy = (d.get("Year") or "")[:4]
+            if year and str(year).isdigit() and oy.isdigit():
+                if (kind == "movie" and abs(int(oy) - int(year)) > 1) or (kind != "movie" and int(oy) > int(year) + 1):
+                    continue
             return d
     return None
 

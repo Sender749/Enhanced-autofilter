@@ -9,9 +9,11 @@ Delivery reuses the bot's own machinery, nothing is re-implemented:
                          daily quota as the bot's Fast Download button
 """
 import asyncio
+import html as _html
 import logging
 import re
 import time
+from collections import Counter
 from types import SimpleNamespace
 
 from aiohttp import web
@@ -29,6 +31,8 @@ from database.stream_db import get_bin_entry, add_usage, increment_daily, dw_blo
 from database import trending_db
 from fastdl.hosts import choose_host
 from fastdl.links import build_url, is_video
+import search_core
+from database.settings_db import get_settings
 from utils import temp
 from webapp.auth import validate_init_data
 from webapp.catalog import titles, items, lists, tokens
@@ -70,11 +74,13 @@ def _card(t: dict) -> dict:
         "langs": (t.get("langs") or [])[:2],
         "new": _is_new(t),
         "seasons": len(t.get("seasons") or []),
+        "lead": t.get("lead_lang"), "qs": (t.get("qualities") or [])[:8],
+        "ts": t.get("last_indexed_at") or 0, "rel": t.get("release_ts") or 0,
     }
 
 
 _FIELDS = {"name": 1, "display_name": 1, "year": 1, "kind": 1, "poster": 1, "backdrop": 1, "rating": 1,
-           "qualities": 1, "langs": 1, "last_indexed_at": 1, "release_ts": 1, "meta_status": 1, "seasons": 1, "overview": 1, "genres": 1}
+           "qualities": 1, "langs": 1, "lead_lang": 1, "last_indexed_at": 1, "release_ts": 1, "meta_status": 1, "seasons": 1, "overview": 1, "genres": 1}
 
 
 async def _rows(query: dict, sort: str, limit: int = 20, skip: int = 0, direction=DESCENDING) -> list:
@@ -244,6 +250,73 @@ async def _load_names():
     _names.update(at=time.time(), ids=ids, norm=norm)
 
 
+_SEARCH_CACHE: dict = {}
+_SEARCH_TTL = 120
+
+
+async def _top_tkeys(files: list, cap: int = 400) -> list:
+    """Catalog titles behind a list of file docs, in the order the search ranked the files."""
+    ids = [d["_id"] for d in files[:cap]]
+    if not ids:
+        return []
+    order = {i: n for n, i in enumerate(ids)}
+    docs = [d async for d in items.find({"_id": {"$in": ids}}, {"tkey": 1})]
+    docs.sort(key=lambda d: order.get(d["_id"], 1 << 30))
+    out: list = []
+    for d in docs:
+        if d["tkey"] not in out:
+            out.append(d["tkey"])
+    return out
+
+
+async def _tkey_for_button(btn: dict):
+    from titleindex import files_for_button
+    files = await files_for_button(btn)
+    ids = [d["_id"] for d in files[:200]]
+    if not ids:
+        return None
+    cnt = Counter([d["tkey"] async for d in items.find({"_id": {"$in": ids}}, {"tkey": 1})])
+    return cnt.most_common(1)[0][0] if cnt else None
+
+
+async def _cards_by_keys(keys: list) -> list:
+    found = {t["_id"]: t async for t in titles.find({"_id": {"$in": keys}}, _FIELDS)}
+    return [_card(found[k]) for k in keys if k in found]
+
+
+async def _catalog_search(q: str, flt: dict, sort_field: str, direction, page_no: int, size: int) -> list:
+    """Fallback title search over the catalog (used only if the shared search finds no catalog title)."""
+    toks = tokens(q)
+    conds = [{"words": t} for t in toks[:-1]] + [{"words": {"$regex": "^" + re.escape(toks[-1])}}]
+    return await _rows({**flt, "$and": conds}, sort_field, size, page_no * size, direction)
+
+
+async def _search_payload(q: str) -> dict:
+    """Runs the SAME search as the bot (search_core.resolve) and turns what it found into title cards."""
+    key = " ".join(tokens(q))
+    hit = _SEARCH_CACHE.get(key)
+    if hit and time.time() - hit[0] < _SEARCH_TTL:
+        return hit[1]
+    out = await search_core.resolve(q, await get_settings())
+    mode, cards = out["mode"], []
+    if mode in ("files", "fuzzy", "relaxed"):
+        keys = await _top_tkeys(out["files"])
+        extra = [k for k in await asyncio.gather(*(_tkey_for_button(b) for b in out["more_buttons"][:12])) if k]
+        cards = await _cards_by_keys(list(dict.fromkeys(keys + extra)))
+    elif mode == "titles":
+        tks = await asyncio.gather(*(_tkey_for_button(b) for b in out["buttons"][:30]))
+        cards = await _cards_by_keys(list(dict.fromkeys(k for k in tks if k)))
+    payload = {"cards": cards, "mode": mode, "query": out["query"], "note": out["note"],
+               "suggestions": out["suggestions"][:8], "alternatives": out["alternatives"][:5]}
+    if len(_SEARCH_CACHE) > 300:
+        _SEARCH_CACHE.clear()
+    _SEARCH_CACHE[key] = (time.time(), payload)
+    return payload
+
+
+_SORT_KEYS = {"latest": ("ts", True), "release": ("rel", True), "rating": ("rating", True), "az": ("name", False)}
+
+
 async def search(request):
     if not _user(request):
         return _json({"error": "auth"}, 401)
@@ -251,7 +324,7 @@ async def search(request):
     q = request.query.get("q", "").strip()
     kind, lang = request.query.get("type"), request.query.get("lang")
     year, quality = request.query.get("year"), request.query.get("quality")
-    sort = request.query.get("sort", "latest")
+    sort = request.query.get("sort", "")
     page_no = max(0, int(request.query.get("page", "0") or 0))
     size = 30
 
@@ -269,27 +342,45 @@ async def search(request):
         "rating": ("rating", DESCENDING), "az": ("name", ASCENDING),
     }.get(sort, ("last_indexed_at", DESCENDING))
 
-    toks = tokens(q)
-    if toks:
-        conds = [{"words": t} for t in toks[:-1]] + [{"words": {"$regex": "^" + re.escape(toks[-1])}}]
-        exact = {**flt, "$and": conds}
-        cards = await _rows(exact, sort_field, size, page_no * size, direction)
-        if not cards and page_no == 0:  # typo tolerance: fuzzy match on title names
-            await _load_names()
-            hits = process.extract(" ".join(toks), _names["norm"], scorer=fuzz.WRatio, score_cutoff=72, limit=30)
-            ids = [_names["ids"][i] for _, _, i in hits]
-            if ids:
-                found = {t["_id"]: t async for t in titles.find({**flt, "_id": {"$in": ids}})}
-                cards = [_card(found[i]) for i in ids if i in found]
+    if not q:   # browsing: no words typed
+        cards = await _rows(flt, sort_field, size, page_no * size, direction)
         return _json({"items": cards, "page": page_no, "more": len(cards) == size})
-    cards = await _rows(flt, sort_field, size, page_no * size, direction)
-    return _json({"items": cards, "page": page_no, "more": len(cards) == size})
+
+    meta = {}
+    try:
+        payload = await _search_payload(q)
+        cards = payload["cards"]
+        meta = {"note": payload["note"], "mode": payload["mode"], "query": payload["query"],
+                "suggestions": payload["suggestions"], "alternatives": payload["alternatives"]}
+    except Exception:
+        logger.exception("shared search failed for %r", q)
+        cards = []
+    if not cards and tokens(q):   # catalog-only fallback
+        cards = await _catalog_search(q, flt, sort_field, direction, 0, 90)
+        flt = {}
+    # filters and sort chips apply on top of the bot-style result list
+    cards = [c for c in cards
+             if (not kind or c["kind"] == kind) and (not lang or c.get("lead") == lang.lower())
+             and (not year or c["year"] == year) and (not quality or quality in (c.get("qs") or []))]
+    if sort in _SORT_KEYS:
+        field, rev = _SORT_KEYS[sort]
+        cards.sort(key=lambda c: (c.get(field) or (0 if field != "name" else "")), reverse=rev)
+    chunk = cards[page_no * size:(page_no + 1) * size]
+    return _json({"items": chunk, "page": page_no, "more": (page_no + 1) * size < len(cards), **(meta if page_no == 0 else {})})
+
+
+_TAG = re.compile(r"<[^>]+>")
+
+
+def _clean_label(s: str) -> str:
+    """The full caption as plain text (captions can carry HTML tags and odd spacing)."""
+    return re.sub(r"\s+", " ", _html.unescape(_TAG.sub(" ", s or ""))).strip()
 
 
 def _file(it: dict) -> dict:
     return {
         "id": str(it["_id"]), "quality": it.get("quality"), "langs": it.get("langs") or [],
-        "size": it.get("size") or 0, "label": it.get("label") or "",
+        "size": it.get("size") or 0, "label": _clean_label(it.get("label")),
         "video": (it.get("mime") or "").startswith("video/") or (it.get("label") or "").lower().endswith((".mkv", ".mp4", ".webm")),
     }
 
@@ -338,7 +429,7 @@ async def title(request):
         return _json({"error": "not_found"}, 404)
     out = {**_card(t), "overview": t.get("overview"), "genres": t.get("genres"),
            "release_date": t.get("release_date"), "seasons_list": t.get("seasons") or [],
-           "file_count": t.get("file_count")}
+           "file_count": t.get("file_count"), "details": t.get("details")}
     if t.get("kind") == "movie":
         out["files"] = _best([i async for i in items.find({"tkey": t["_id"]}).limit(300)])
     else:
@@ -465,14 +556,36 @@ async def mylist(request):
 
 
 async def request_title(request):
+    """Request to Admin: same message the bot sends to the request channel, marked as coming from the web app."""
     user = _user(request)
     if not user:
         return _json({"error": "auth"}, 401)
     text = str((await request.json()).get("text", "")).strip()[:120]
     if not text:
-        return _json({"error": "empty"}, 400)
-    await add_request(user["id"], text, user.get("username"))
+        return _json({"error": "Type what you want to request first."}, 400)
+    from config import REQUEST_CHANNEL
+    if not REQUEST_CHANNEL:
+        return _json({"error": "Requests are not enabled right now."}, 503)
+    from plugins.request import send_request
+    username = user.get("username") or user.get("first_name") or str(user["id"])
+    sent = await send_request(temp.BOT, user_id=user["id"], query=text, username=username, source="WebApp")
+    if not sent:
+        return _json({"error": "Couldn't send your request right now. Please try again."}, 500)
     return _json({"ok": True})
+
+
+async def title_details(request):
+    """Cast, director, runtime, ... (fetched once from TMDB/OMDb, then saved on the title)."""
+    if not _user(request):
+        return _json({"error": "auth"}, 401)
+    t = await titles.find_one({"_id": request.match_info["id"]})
+    if not t:
+        return _json({"error": "not_found"}, 404)
+    det = t.get("details")
+    if det is None:
+        from webapp.catalog import fetch_details
+        det = await fetch_details(t)
+    return _json({"details": det or {}})
 
 
 async def config(request):
@@ -485,7 +598,7 @@ def register_routes(app: web.Application):
     app.add_routes([
         web.get("/app", page), web.get("/app/", page),
         web.get("/api/config", config), web.get("/api/home", home), web.get("/api/category/{key}", category), web.get("/api/search", search),
-        web.get("/api/title/{id}", title), web.get("/api/title/{id}/season/{n}", season),
+        web.get("/api/title/{id}", title), web.get("/api/title/{id}/season/{n}", season), web.get("/api/title/{id}/details", title_details),
         web.post("/api/link", link), web.post("/api/send", send_dm),
         web.get("/api/mylist", mylist), web.post("/api/mylist", mylist),
         web.post("/api/request", request_title),

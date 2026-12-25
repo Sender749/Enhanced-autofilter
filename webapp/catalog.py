@@ -135,7 +135,7 @@ async def sync(full: bool = False, batch: int = 1000, rematch: bool = False) -> 
                 "tkey": k, "name": p["title"], "year": p["year"], "is_series": p["is_series"], "anime": p["anime"],
                 "season": p["season"], "ep_from": p["ep_from"], "ep_to": p["ep_to"], "pack": p["pack"],
                 "bonus": p["bonus"], "quality": p["quality"], "langs": p["langs"], "lead": p["lead"],
-                "size": doc.get("file_size") or 0, "label": name[:200],
+                "size": doc.get("file_size") or 0, "label": name[:400],
                 "mime": doc.get("mime_type") or "", "indexed_at": doc.get("indexed_at") or 0,
             }, upsert=True))
             touched.add(k)
@@ -158,6 +158,83 @@ async def sync(full: bool = False, batch: int = 1000, rematch: bool = False) -> 
                 except Exception:
                     logger.warning("catalog change callback failed", exc_info=True)
         return total
+
+
+# ── info page details (cast, director, runtime ...), fetched once per title and cached ──────────
+
+def _tmdb_details(d: dict, mt: str) -> dict:
+    credits = d.get("credits") or {}
+    cast = [c["name"] for c in credits.get("cast", [])[:10] if c.get("name")]
+    if mt == "movie":
+        people = [c["name"] for c in credits.get("crew", []) if c.get("job") == "Director"][:3]
+        runtime, date, label = d.get("runtime"), d.get("release_date"), "Director"
+        countries = [c.get("name") for c in d.get("production_countries", [])][:3]
+    else:
+        people = [c["name"] for c in d.get("created_by", []) if c.get("name")][:3]
+        rt = d.get("episode_run_time") or []
+        runtime, date, label = (rt[0] if rt else None), d.get("first_air_date"), "Created by"
+        countries = d.get("origin_country") or []
+    return {
+        "tagline": d.get("tagline") or None, "genres": [g["name"] for g in d.get("genres", [])],
+        "cast": cast, "director": people, "director_label": label, "runtime": runtime or None,
+        "release_date": date or None, "languages": [l.get("english_name") for l in d.get("spoken_languages", []) if l.get("english_name")],
+        "countries": countries, "status": d.get("status"), "seasons": d.get("number_of_seasons"),
+        "episodes": d.get("number_of_episodes"), "rating": round(d.get("vote_average") or 0, 1) or None,
+        "votes": d.get("vote_count") or None,
+    }
+
+
+async def _omdb_details(session, t: dict):
+    params = {"apikey": OMDB_API_KEY, "t": t.get("display_name") or t["name"], "plot": "short",
+              "type": "movie" if t.get("kind") == "movie" else "series"}
+    if t.get("year") and t.get("kind") == "movie":
+        params["y"] = t["year"]
+    async with session.get("https://www.omdbapi.com/", params=params) as r:
+        if r.status != 200:
+            return None
+        d = await r.json(content_type=None)
+    if d.get("Response") != "True":
+        return {}
+    clean = lambda v: [x.strip() for x in (v or "").split(",") if x.strip() and x.strip() != "N/A"]
+    rt = (d.get("Runtime") or "").split(" ")[0]
+    try:
+        rating = float(d.get("imdbRating"))
+    except Exception:
+        rating = None
+    return {
+        "tagline": None, "genres": clean(d.get("Genre")), "cast": clean(d.get("Actors"))[:10],
+        "director": clean(d.get("Director") if d.get("Director") != "N/A" else d.get("Writer")),
+        "director_label": "Director" if d.get("Director") not in (None, "N/A") else "Writer",
+        "runtime": int(rt) if rt.isdigit() else None, "release_date": None, "released_text": d.get("Released"),
+        "languages": clean(d.get("Language")), "countries": clean(d.get("Country")), "status": None,
+        "seasons": int(d["totalSeasons"]) if (d.get("totalSeasons") or "").isdigit() else None, "episodes": None,
+        "rating": rating, "votes": None,
+    }
+
+
+async def fetch_details(t: dict) -> dict:
+    """Details for the info page. Saved on the title, so it is looked up only once.
+    Returns {} (and saves nothing) if the lookup could not be done right now."""
+    det = None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as s:
+            if t.get("tmdb_id"):
+                first = t.get("tmdb_type") or ("movie" if t.get("kind") == "movie" else "tv")
+                for mt in (first, "tv" if first == "movie" else "movie"):
+                    async with s.get(f"https://api.themoviedb.org/3/{mt}/{t['tmdb_id']}",
+                                     params={"api_key": TMDB_API_KEY, "append_to_response": "credits"}) as r:
+                        if r.status == 200:
+                            det = _tmdb_details(await r.json(), mt)
+                            break
+            elif OMDB_API_KEY:
+                det = await _omdb_details(s, t)
+    except Exception:
+        logger.warning("details lookup failed for %r", t.get("name"), exc_info=True)
+        return {}
+    if det is None:
+        return {}
+    await titles.update_one({"_id": t["_id"]}, {"$set": {"details": det, "details_at": time.time()}})
+    return det
 
 
 async def prune() -> int:
@@ -363,6 +440,7 @@ async def _enrich_one(session, t: dict):
     genres = [_GENRES[g] for g in (m.get("genre_ids") or []) if g in _GENRES][:3]
     upd = {
         "meta_status": "ok", "meta_v": META_V, "meta_at": time.time(), "rematch": False, "tmdb_id": m.get("id"),
+        "tmdb_type": m.get("media_type"),
         "poster": m.get("poster_path") or m.get("backdrop_path"), "backdrop": m.get("backdrop_path"),
         "overview": (m.get("overview") or "")[:600], "rating": round(m.get("vote_average") or 0, 1),
         "genres": genres, "release_date": date or None,

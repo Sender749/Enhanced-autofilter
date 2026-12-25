@@ -18,7 +18,7 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 .chips{display:flex;gap:8px;overflow-x:auto;padding:0 12px 10px;scrollbar-width:none}
 .chip{flex:none;padding:6px 13px;border-radius:16px;background:var(--s2);color:#d8d8d8;font-size:13px}
 .chip.on{background:var(--tx);color:var(--bg)}
-.hero{position:relative;margin:0 12px;height:210px;border-radius:12px;overflow:hidden;background:#3c3489;background-size:cover;background-position:center}
+.hero{position:relative;margin:0 12px;height:240px;border-radius:12px;overflow:hidden;background:#3c3489;background-size:cover;background-position:center}
 .hero .sh{position:absolute;inset:0;background:linear-gradient(transparent 35%,rgba(0,0,0,.85))}
 .hero .in{position:absolute;left:12px;right:12px;bottom:12px}
 .hero h2{margin:2px 0 3px;font-size:19px;font-weight:600}
@@ -28,15 +28,15 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 .b1{background:var(--tx);color:var(--bg)}.b2{background:rgba(255,255,255,.2)}.btg{background:var(--tg);color:#fff}
 .h{font-size:15px;font-weight:600;margin:16px 12px 8px}.hh{display:flex;justify-content:space-between;align-items:baseline;margin:16px 12px 8px}.hh b{font-size:15px;font-weight:600}.hh a{font-size:12px;color:var(--mut);cursor:pointer;padding:2px 0 2px 10px}.pc img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.pc .tag,.pc .q{z-index:1}.sk .pc{animation:pl 1.1s ease-in-out infinite alternate}@keyframes pl{from{opacity:.45}to{opacity:1}}
 .row{display:flex;gap:8px;overflow-x:auto;padding:0 12px 4px;scrollbar-width:none}
-.card{flex:none;width:104px;cursor:pointer}
-.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 8px;padding:0 12px}
+.card{flex:none;width:142px;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 10px;padding:0 12px}@media(min-width:720px){.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .grid .card{width:auto}
 .pc{position:relative;aspect-ratio:2/3;border-radius:7px;overflow:hidden;background:var(--s2);display:flex;flex-direction:column;justify-content:flex-end;padding:7px}
 .pc.fb .ini{position:absolute;top:8px;left:9px;font-size:34px;font-weight:700;opacity:.9;line-height:1}
 .pc.fb .nm{font-size:12px;font-weight:600;line-height:1.25;word-break:break-word;color:#fff}
 .tag{position:absolute;top:6px;left:6px;font-size:10px;padding:1px 5px;border-radius:3px;background:var(--acc);font-weight:600}
 .q{position:absolute;top:6px;right:6px;font-size:10px;padding:1px 5px;border-radius:3px;background:rgba(0,0,0,.6)}
-.ct{font-size:12px;margin:5px 1px 0;color:#ddd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ct{font-size:13px;margin:6px 1px 0;color:#ddd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nav{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-around;background:var(--bg);border-top:1px solid var(--line);padding:8px 0 calc(8px + env(safe-area-inset-bottom,0));z-index:5}
 .nav button{background:none;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--mut);padding:0 14px}
 .nav button.on{color:var(--tx)}.nav svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -49,12 +49,18 @@ button{font:inherit;color:inherit;border:0;cursor:pointer}
 .pad{padding:0 12px}.pad h1{font-size:22px;margin:6px 0 4px;font-weight:600}
 .ov{color:#c9c9ce;margin:10px 0}
 .sc{display:flex;gap:8px;overflow-x:auto;margin:14px 0 6px;scrollbar-width:none}
-.fr{display:flex;align-items:center;gap:8px;padding:10px 0;border-top:1px solid var(--line)}
-.fr .t{flex:1;min-width:0}.fr .t b{font-weight:500;font-size:13px}.fr .t i{display:block;font-style:normal;font-size:11px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ic{width:34px;height:34px;border-radius:7px;background:var(--s2);display:flex;align-items:center;justify-content:center}
-.ic svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-.fr{cursor:pointer}.fr:active{background:var(--s1)}.ep{border-top:1px solid var(--line);padding:11px 0;display:flex;justify-content:space-between;cursor:pointer}
+.fr{display:block;width:100%;text-align:left;background:var(--s1);border:1px solid var(--line);border-radius:12px;padding:14px;margin:8px 0;cursor:pointer;color:var(--tx)}
+.fr:active{background:var(--s2)}
+.fr b{display:block;font-size:14px;font-weight:600;margin-bottom:4px}
+.fr i{display:block;font-style:normal;font-size:12px;color:#b8b8be;line-height:1.4;overflow-wrap:anywhere}
+.ep{padding:14px 4px;border-top:1px solid var(--line);display:flex;justify-content:space-between;cursor:pointer;font-size:14px}
 .ep small{color:var(--mut)}
+.lh{font-size:15px;font-weight:600;margin:22px 0 6px}.lh small{color:var(--mut);font-weight:400;font-size:12px;margin-left:8px}
+.none{color:var(--mut);font-size:12px;padding:4px 0 8px}
+.dt{margin:12px 0 4px;border-top:1px solid var(--line)}
+.dr{display:flex;gap:12px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}.dr span{flex:none;width:80px;color:var(--mut)}.dr b{font-weight:500;flex:1;min-width:0;overflow-wrap:anywhere}
+.tl{color:#c9c9ce;font-style:italic;margin:4px 0 6px}
+.sg{display:flex;flex-wrap:wrap;gap:8px;padding:0 12px 10px}
 .back{position:absolute;top:12px;left:12px;width:36px;height:36px;border-radius:50%;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:2}
 .pl{position:fixed;inset:0;background:#000;z-index:20;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0)}
 .pl video{width:100%;max-height:60vh;background:#000}
@@ -97,7 +103,7 @@ function toast(m){ const t=document.createElement("div"); t.className="toast"; t
 const posterUrl = (p, size) => p[0] === "/" ? TMDB + size + p : p;   // TMDB path or full URL
 function card(t){
   const fb = t.poster ? "" : `<span class="ini">${esc((t.name||"?")[0].toUpperCase())}</span><span class="nm">${esc(t.name)}</span>`;
-  const img = t.poster ? `<img loading="lazy" decoding="async" alt="" src="${posterUrl(t.poster,"w185")}"${t.poster[0]==="/" ? ` srcset="${TMDB}w185${t.poster} 1x,${TMDB}w342${t.poster} 2x"` : ""}>` : "";
+  const img = t.poster ? `<img loading="lazy" decoding="async" alt="" src="${posterUrl(t.poster,"w342")}"${t.poster[0]==="/" ? ` srcset="${TMDB}w342${t.poster} 1x,${TMDB}w500${t.poster} 2x"` : ""}>` : "";
   const st = t.poster ? "" : `style="background:${colorOf(t.name)}"`;
   return `<div class="card" data-id="${esc(t.id)}"><div class="pc ${t.poster?"":"fb"}" ${st}>${img}${t.new?'<span class="tag">NEW</span>':""}${t.quality?`<span class="q">${esc(t.quality)}</span>`:""}${fb}</div><div class="ct">${esc(t.name)}${t.year?` (${esc(t.year)})`:""}</div></div>`;
 }
@@ -113,10 +119,15 @@ function go(k, arg){ tab = k; renderNav(); tg.BackButton && tg.BackButton.hide()
   ({home:viewHome,search:viewSearch,list:viewList,trend:viewTrend})[k](arg); }
 // Opening a page parks the current one (its DOM is moved aside, not rebuilt), so Back
 // returns to exactly the same place: same scroll position, same rows, same results.
+const scrollTop = () => (document.scrollingElement || document.documentElement).scrollTop || window.scrollY || 0;
+const scrollTo = y => { (document.scrollingElement || document.documentElement).scrollTop = y; window.scrollTo(0, y); };
+// Calls fn when `el` comes into view (used for endless scrolling).
+function watchEnd(el, fn){ const o = new IntersectionObserver(es => { if (es[0].isIntersecting) fn(); }, {rootMargin: "700px"}); o.observe(el); return o; }
 function pushView(fn){
+  const y = scrollTop();   // read first: once the page is parked the document is short and the scroll position collapses to 0
   const frag = document.createDocumentFragment();
   while (app.firstChild) frag.appendChild(app.firstChild);
-  saved.push({frag, y: window.scrollY, tab});
+  saved.push({frag, y, tab});
   stack.push(fn); tg.BackButton && tg.BackButton.show(); window.scrollTo(0,0); fn();
 }
 function back(){
@@ -125,7 +136,7 @@ function back(){
   if (!v) { go(tab); return; }
   app.innerHTML = ""; app.appendChild(v.frag);
   if (!stack.length && tg.BackButton) tg.BackButton.hide();
-  window.scrollTo(0, v.y); requestAnimationFrame(() => window.scrollTo(0, v.y));
+  scrollTo(v.y); requestAnimationFrame(() => { scrollTo(v.y); setTimeout(() => scrollTo(v.y), 120); });
 }
 tg.BackButton && tg.BackButton.onClick(back);
 
@@ -162,10 +173,11 @@ function drawHero(){
 }
 
 app.addEventListener("click", e => { const a = e.target.closest("a[data-cat]"); if(a) pushView(() => viewCat(a.dataset.cat, a.dataset.t)); });
-let CAT = {key:"",page:0,busy:false};
+let CAT = {key:"",page:0,busy:false,more:false,io:null};
 async function viewCat(key, title){
-  CAT = {key,page:0,busy:false};
+  CAT = {key,page:0,busy:false,more:false,io:null};
   app.innerHTML = `<div class="top"><span class="logo">${esc(title)}</span></div><div class="grid" id="res"></div><div id="more"></div>`;
+  CAT.io = watchEnd($("#more"), () => { if (CAT.more && !CAT.busy) { CAT.page++; loadCat(); } });
   loadCat();
 }
 async function loadCat(){
@@ -173,8 +185,9 @@ async function loadCat(){
   try {
     const r = await api(`/api/category/${CAT.key}?page=${CAT.page}`);
     $("#res").insertAdjacentHTML("beforeend", r.items.map(card).join(""));
-    $("#more").innerHTML = r.more ? '<div class="req" id="mb">Load more</div>' : (!$("#res").children.length ? '<div class="spin">Nothing here yet.</div>' : "");
-    if (r.more) $("#mb").onclick = () => { CAT.page++; loadCat(); };
+    CAT.more = !!r.more;
+    $("#more").innerHTML = r.more ? '<div class="spin">Loading…</div>' : (!$("#res").children.length ? '<div class="spin">Nothing here yet.</div>' : "");
+    if (r.more) { CAT.io.unobserve($("#more")); CAT.io.observe($("#more")); }
   } catch(e){ $("#more").innerHTML = `<div class="spin">${esc(e.message)}</div>`; }
   CAT.busy = false;
 }
@@ -195,72 +208,113 @@ async function viewTrend(){
 }
 
 /* ── search ── */
-let S = {q:"",type:"",lang:"",quality:"",sort:"latest",page:0,busy:false};
+const S0 = {q:"",type:"",lang:"",quality:"",sort:"",page:0,busy:false,more:false,io:null,tok:0};
+let S = {...S0};
 function viewSearch(pre){
-  if (pre) S = {q:"",type:"",lang:"",quality:"",sort:"latest",page:0,busy:false,...pre};
+  if (pre) S = {...S0, ...pre};
   const chip = (k,v,l) => `<span class="chip ${S[k]===v?"on":""}" data-k="${k}" data-v="${v}">${l}</span>`;
   app.innerHTML = `<div class="top"><span class="logo">Search</span></div>
    <div class="sb"><input id="q" type="search" placeholder="Search movies, series, anime" value="${esc(S.q)}" autocomplete="off"></div>
-   <div class="chips" id="f1">${chip("sort","latest","Latest")}${chip("sort","release","Released")}${chip("sort","rating","Rating")}${chip("sort","az","A–Z")}</div>
+   <div class="chips" id="f1">${chip("sort","","Best match")}${chip("sort","latest","Latest")}${chip("sort","release","Released")}${chip("sort","rating","Rating")}${chip("sort","az","A–Z")}</div>
    <div class="chips" id="f2">${chip("type","","All")}${chip("type","movie","Movies")}${chip("type","series","Series")}${chip("type","anime","Anime")}${chip("quality","1080p","1080p")}${chip("quality","720p","720p")}${chip("lang","hindi","Hindi")}${chip("lang","punjabi","Punjabi")}</div>
-   <div class="muted" id="cnt"></div><div class="grid" id="res"></div><div id="more"></div>`;
-  let t; $("#q").oninput = e => { S.q = e.target.value; clearTimeout(t); t = setTimeout(()=>runSearch(true), 300); };
+   <div class="muted" id="cnt"></div><div class="sg" id="sg"></div><div class="grid" id="res"></div><div id="more"></div>`;
+  let t; $("#q").oninput = e => { S.q = e.target.value; clearTimeout(t); t = setTimeout(()=>runSearch(true), 350); };
   for (const id of ["#f1","#f2"]) $(id).onclick = e => { const c=e.target.closest(".chip"); if(!c) return;
     const {k,v} = c.dataset; S[k] = (S[k]===v && k!=="sort" && k!=="type") ? "" : v; viewSearch(); };
+  $("#sg").onclick = e => { const c=e.target.closest("[data-sq]"); if(c){ S.q = c.dataset.sq; viewSearch(); } };   // tap a suggestion = search it
+  S.io = watchEnd($("#more"), () => { if (S.more && !S.busy) { S.page++; runSearch(false); } });
   runSearch(true);
 }
 async function runSearch(reset){
-  if (S.busy) return; if (reset){ S.page = 0; $("#res").innerHTML = ""; } S.busy = true;
+  if (!reset && S.busy) return;
+  const my = ++S.tok; S.busy = true;
+  if (reset){ S.page = 0; S.more = false; $("#res").innerHTML = ""; $("#sg").innerHTML = ""; $("#more").innerHTML = ""; }
   const p = new URLSearchParams({q:S.q,type:S.type,lang:S.lang,quality:S.quality,sort:S.sort,page:S.page});
   try {
     const r = await api("/api/search?"+p);
+    if (my !== S.tok || !$("#res")) return;            // a newer search replaced this one
     $("#res").insertAdjacentHTML("beforeend", r.items.map(card).join(""));
     const n = $("#res").children.length;
-    $("#cnt").textContent = n ? (S.q ? `Results for “${S.q}”` : "Latest first") : "";
-    $("#more").innerHTML = r.more ? '<div class="req" id="mb">Load more</div>' :
-      (S.q ? `<div class="req" id="rq">${n ? "Missing something?" : "No results."} Request “${esc(S.q)}”</div>` : "");
-    if (r.more) $("#mb").onclick = () => { S.page++; runSearch(false); };
-    else if (S.q) $("#rq").onclick = async () => { try { await api("/api/request",{text:S.q}); toast("Request sent to admin"); } catch(e){ toast(e.message); } };
-  } catch(e){ $("#cnt").textContent = e.message; }
-  S.busy = false;
+    if (S.page === 0) {
+      $("#cnt").textContent = r.note || (n ? (S.q ? `Results for “${S.q}”` : "Latest first") : "");
+      const tips = [...(r.suggestions||[]), ...(r.alternatives||[])];
+      $("#sg").innerHTML = tips.map(x => `<span class="chip" data-sq="${esc(x)}">${esc(x)}</span>`).join("");
+    }
+    S.more = !!r.more;
+    $("#more").innerHTML = r.more ? '<div class="spin">Loading…</div>' :
+      (S.q ? `<div class="req" id="rq">${n ? "Missing something?" : "No results."} Request “${esc(S.q)}” from admin</div>` : "");
+    if (r.more) { S.io.unobserve($("#more")); S.io.observe($("#more")); }
+    else if (S.q) $("#rq").onclick = async () => {
+      if ($("#rq").dataset.sent) return;
+      try { await api("/api/request",{text:S.q}); $("#rq").dataset.sent = "1"; $("#rq").textContent = "✓ Request sent to admin"; toast("Request sent to admin"); }
+      catch(e){ toast(e.message); }
+    };
+  } catch(e){ if (my === S.tok && $("#cnt")) $("#cnt").textContent = e.message; }
+  if (my === S.tok) S.busy = false;
 }
 
 /* ── title page ── */
 async function openTitle(id){ pushView(() => viewTitle(id)); }
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+const fmtDate = d => { const x = d && new Date(d + "T00:00:00"); return x && !isNaN(x) ? x.toLocaleDateString("en-GB", {day:"numeric", month:"short", year:"numeric"}) : (d || ""); };
+function paintDetails(t, d){
+  const el = document.getElementById("dt"); if (!el) return;
+  d = d || {};
+  const rows = [], add = (k, v) => { if (v && String(v).trim()) rows.push(`<div class="dr"><span>${k}</span><b>${esc(v)}</b></div>`); };
+  add("Release", fmtDate(d.release_date || t.release_date));
+  add("Runtime", d.runtime ? d.runtime + " min" + (t.kind !== "movie" ? " per episode" : "") : "");
+  add("Genres", ((d.genres && d.genres.length) ? d.genres : (t.genres || [])).join(", "));
+  add(d.director_label || "Director", (d.director || []).join(", "));
+  add("Cast", (d.cast || []).join(", "));
+  add("Language", (d.languages || []).join(", "));
+  add("Country", (d.countries || []).join(", "));
+  if (d.seasons) add("Seasons", d.seasons + (d.episodes ? ` · ${d.episodes} episodes` : ""));
+  add("Status", d.status);
+  const rating = d.rating || t.rating;
+  add("Rating", rating ? `★ ${rating}/10` + (d.votes ? ` (${d.votes.toLocaleString()} votes)` : "") : "");
+  el.innerHTML = rows.join("");
+  const tl = document.getElementById("tl"); if (tl) tl.textContent = d.tagline || "";
+}
 async function viewTitle(id){
   app.innerHTML = '<div class="spin">Loading…</div>';
   let t; try { t = await api("/api/title/"+encodeURIComponent(id)); } catch(e){ app.innerHTML = `<div class="spin">${esc(e.message)}</div>`; return; }
   const m = await loadMine().catch(()=>new Set()), saved = m.has(id);
-  const bg = t.backdrop ? `style="background-image:url(${TMDB}w500${t.backdrop})"` : `style="background:${colorOf(t.name)}"`;
+  const bg = t.backdrop ? `style="background-image:url(${TMDB}w780${t.backdrop})"` : (t.poster && t.poster[0]!=="/" ? `style="background-image:url(${esc(t.poster)})"` : `style="background:${colorOf(t.name)}"`);
   app.innerHTML = `<div class="bd" ${bg}><div class="sh"></div><button class="back" id="bk">${svg("back")}</button></div>
    <div class="pad"><h1>${esc(t.name)}</h1>
-   <div class="meta">${esc(t.year||"")} ${t.langs.length?"· "+esc(t.langs.map(l=>l[0].toUpperCase()+l.slice(1)).join(", ")):""} ${(t.genres||[]).length?"· "+esc(t.genres.join(", ")):""} ${t.rating?"· ★ "+t.rating:""}</div>
+   <div class="meta">${esc(t.year||"")} ${t.kind?"· "+esc(cap(t.kind)):""} ${t.langs.length?"· "+esc(t.langs.map(cap).join(", ")):""}</div>
    <div class="btns"><button class="btn b2" id="ml">${svg(saved?"check":"plus")} <span>${saved?"In my list":"My list"}</span></button></div>
-   ${t.overview?`<div class="ov">${esc(t.overview)}</div>`:""}<div id="body"></div></div>`;
+   <div class="tl" id="tl"></div>
+   ${t.overview?`<div class="ov">${esc(t.overview)}</div>`:""}<div class="dt" id="dt"></div><div id="body"></div></div>`;
+  paintDetails(t, t.details);
+  if (!t.details) api(`/api/title/${encodeURIComponent(id)}/details`).then(r => paintDetails(t, r.details)).catch(()=>{});
   $("#bk").onclick = back;
   $("#ml").onclick = async () => { const on = await toggleList(id); $("#ml").innerHTML = `${svg(on?"check":"plus")} <span>${on?"In my list":"My list"}</span>`; };
-  if (t.kind === "movie") { $("#body").innerHTML = `<div class="h" style="margin:8px 0">Files</div>${(t.files||[]).map(fileRow).join("")||'<div class="muted">No files.</div>'}`; }
-  else { const ss = t.seasons_list || []; if(!ss.length) { $("#body").innerHTML = '<div class="muted">No episodes found.</div>'; return; }
-    $("#body").innerHTML = `<div class="sc">${ss.map((s,i)=>`<span class="chip ${i?"":"on"}" data-s="${s}">${s?("Season "+s):"Episodes"}</span>`).join("")}</div><div id="eps"></div>`;
+  const hint = '<div class="muted" style="padding:0 0 4px">Tap a file to get it in the bot chat</div>';
+  if (t.kind === "movie") { $("#body").innerHTML = `<div class="lh">Files</div>${hint}${(t.files||[]).map(fileRow).join("")||'<div class="none">No files.</div>'}`; }
+  else { const ss = t.seasons_list || []; if(!ss.length) { $("#body").innerHTML = '<div class="none">No episodes found.</div>'; return; }
+    $("#body").innerHTML = `<div class="sc">${ss.map((s,i)=>`<span class="chip ${i?"":"on"}" data-s="${s}">${s?("Season "+s):"Episodes"}</span>`).join("")}</div>${hint}<div id="eps"></div>`;
     $(".sc").onclick = e => { const c=e.target.closest(".chip"); if(!c) return; document.querySelectorAll(".sc .chip").forEach(x=>x.classList.toggle("on",x===c)); loadSeason(id,+c.dataset.s); };
     loadSeason(id, ss[0]); }
 }
 let FILES = {};
 function fileRow(f){
   FILES[f.id] = f;
-  const meta = [f.quality, ...f.langs.map(l=>l[0].toUpperCase()+l.slice(1))].filter(Boolean).join(" · ");
-  return `<div class="fr" data-f="${f.id}"><div class="t"><b>${esc(meta||"File")}</b><i>${fmt(f.size)}${f.size?" · ":""}${esc(f.label)}</i></div>
-   <span class="ic" style="color:var(--tg)">${svg("tg")}</span></div>`;
+  const meta = [f.quality, ...f.langs.map(cap), fmt(f.size)].filter(Boolean).join(" · ");
+  return `<button class="fr" data-f="${f.id}"><b>${esc(meta||"File")}</b><i>${esc(f.label)}</i></button>`;
 }
 async function loadSeason(id, n){
   const el = $("#eps"); el.innerHTML = '<div class="spin">Loading…</div>';
   const r = await api(`/api/title/${encodeURIComponent(id)}/season/${n}`);
-  const sec = (title, fs) => fs.length ? `<div class="h" style="margin:14px 0 4px">${title}</div>${fs.map(fileRow).join("")}` : "";
-  const eps = r.episodes.map(e=>`<div class="ep" data-e="${e.ep}"><span>Episode ${e.ep} <small>· ${e.files.length} file${e.files.length>1?"s":""}</small></span><small>▾</small></div><div class="eb" id="e${e.ep}" hidden>${e.files.map(fileRow).join("")}</div>`).join("");
-  const comb = r.combined.length ? `<div style="border-top:1px solid var(--line);margin-top:4px">${r.combined.map(fileRow).join("")}</div>` : "";
-  el.innerHTML = (eps + comb + sec("Full season", r.packs) + sec("Extras", r.extras)) || '<div class="muted">No files for this season.</div>';
-  el.onclick = e => { const ep = e.target.closest(".ep"); if(ep){ const b=$("#e"+ep.dataset.e); b.hidden=!b.hidden; } };
+  if (!document.getElementById("eps")) return;
+  const count = fs => fs.length ? `<small>${fs.length} file${fs.length>1?"s":""}</small>` : "";
+  const layer = (title, fs) => `<div class="lh">${title}${count(fs)}</div>${fs.length ? fs.map(fileRow).join("") : '<div class="none">Not available</div>'}`;
+  const singles = r.episodes.length ? r.episodes.map(e=>`<div class="ep" data-e="${e.ep}"><span>Episode ${e.ep} <small>· ${e.files.length} file${e.files.length>1?"s":""}</small></span><small>▾</small></div><div class="eb" id="e${e.ep}" hidden>${e.files.map(fileRow).join("")}</div>`).join("") : '<div class="none">Not available</div>';
+  el.innerHTML = `<div class="lh">Single episodes${r.episodes.length ? `<small>${r.episodes.length} episode${r.episodes.length>1?"s":""}</small>` : ""}</div>${singles}`
+    + layer("Combined episodes", r.combined) + layer("Complete season", r.packs) + (r.extras.length ? layer("Other files", r.extras) : "");
+  el.onclick = e => { const ep = e.target.closest(".ep"); if(ep){ const b=document.getElementById("e"+ep.dataset.e); b.hidden=!b.hidden; } };
 }
+
 // Tapping a file sends it to the bot chat and takes the user there.
 let BOT = "";
 api("/api/config").then(c => BOT = c.bot || "").catch(() => {});

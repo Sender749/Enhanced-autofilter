@@ -79,7 +79,7 @@ _CUSTOM_REPLY_WAIT = {}
 _WRONG_SPELL_WAIT = {}
 
 
-async def send_request(bot, user_id: int, query: str, username: str = None, origin_message=None):
+async def send_request(bot, user_id: int, query: str, username: str = None, origin_message=None, source: str = None):
     """
     Send a file request to the admin channel.
     
@@ -89,6 +89,7 @@ async def send_request(bot, user_id: int, query: str, username: str = None, orig
         query: The search query/file name being requested
         username: The user's username (optional)
         origin_message: The original message (for group context)
+        source: where the request came from, e.g. "WebApp"; shown to the admin as a watermark
     """
     if not REQUEST_CHANNEL:
         return None
@@ -129,6 +130,12 @@ async def send_request(bot, user_id: int, query: str, username: str = None, orig
         user_id=user_id,
         query=html.escape(query)
     )
+    if source:  # watermark: lets the admin see this request came from the web app
+        mark = f"📱 <b>Via {html.escape(source)}</b> #{html.escape(source.upper())}\n"
+        if "#FILE_REQUEST\n\n" in request_text:
+            request_text = request_text.replace("#FILE_REQUEST\n\n", "#FILE_REQUEST\n" + mark + "\n", 1)
+        else:
+            request_text = mark + "\n" + request_text
     
     try:
         sent = await bot.send_message(

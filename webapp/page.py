@@ -235,6 +235,14 @@ async function runSearch(reset){
     if (my !== S.tok || !$("#res")) return;            // a newer search replaced this one
     $("#res").insertAdjacentHTML("beforeend", r.items.map(card).join(""));
     const n = $("#res").children.length;
+    if (r.mode === "adult") {   // adult word + no file: "movies/series/anime only" + adult bot button
+      $("#cnt").textContent = r.note || "";
+      $("#res").innerHTML = `<div class="req" id="adl">🔞 Open the adult bot</div>`;
+      $("#adl").onclick = () => { if (tg.openTelegramLink) tg.openTelegramLink(r.adult_url); else window.open(r.adult_url, "_blank"); };
+      $("#more").innerHTML = ""; S.more = false;
+      if (my === S.tok) S.busy = false;
+      return;
+    }
     if (S.page === 0) {
       $("#cnt").textContent = r.note || (n ? (S.q ? `Results for “${S.q}”` : "Latest first") : "");
       const tips = [...(r.suggestions||[]), ...(r.alternatives||[])];

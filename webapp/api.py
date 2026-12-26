@@ -32,6 +32,7 @@ from database import trending_db
 from fastdl.hosts import choose_host
 from fastdl.links import build_url, is_video
 import search_core
+from config import ADULT_BOT_URL
 from database.settings_db import get_settings
 from utils import temp
 from webapp.auth import validate_init_data
@@ -352,10 +353,12 @@ async def search(request):
         cards = payload["cards"]
         meta = {"note": payload["note"], "mode": payload["mode"], "query": payload["query"],
                 "suggestions": payload["suggestions"], "alternatives": payload["alternatives"]}
+        if payload["mode"] == "adult":
+            meta["adult_url"] = ADULT_BOT_URL
     except Exception:
         logger.exception("shared search failed for %r", q)
         cards = []
-    if not cards and tokens(q):   # catalog-only fallback
+    if not cards and tokens(q) and meta.get("mode") != "adult":   # catalog-only fallback
         cards = await _catalog_search(q, flt, sort_field, direction, 0, 90)
         flt = {}
     # filters and sort chips apply on top of the bot-style result list

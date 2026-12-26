@@ -63,6 +63,9 @@ ADMIN_PANEL_TXT = """<b>🔧 Admin Commands Panel</b>
 <b>• /set_filterword</b> <code>word, phrase</code> - Words ignored in every search
 <b>• /remove_filterword</b> <code>word, phrase</code> - Remove ignored words
 <b>• /filterwords</b> - Show all filter words
+<b>• /set_adultword</b> <code>word, phrase</code> - Words that send a search to the adult bot
+<b>• /remove_adultword</b> <code>word, phrase</code> - Remove adult words
+<b>• /adultwords</b> - Show all adult words
 <b>• /trending</b> - Most searched titles
 
 <b>ℹ️ Note:</b> Auto movie updates, fetch channels and requests are managed through the settings panel."""

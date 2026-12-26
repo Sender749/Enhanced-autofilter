@@ -11,7 +11,7 @@ from pyrogram import Client, filters, enums
 from pyrogram.errors import RPCError
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-from config import RESULTS_PER_PAGE, REQUEST_CHANNEL, ADMINS, SUGGESTION_TIMEOUT, NOT_FOUND_FILE_CHANNEL, MOVIE_GROUP_LINK, is_support_chat
+from config import ADULT_BOT_URL, RESULTS_PER_PAGE, REQUEST_CHANNEL, ADMINS, SUGGESTION_TIMEOUT, NOT_FOUND_FILE_CHANNEL, MOVIE_GROUP_LINK, is_support_chat
 from database.filters_db import (
     search_files, display_name, extract_meta, apply_filters, is_language_year_query, clean_display_text,
     related_titles, relaxed_search, parse_query, ranked_search, rank_by_want, normalize_query,
@@ -22,7 +22,7 @@ from plugins.learn import note_miss, note_success, note_tap
 from database.query_log_db import log_query
 from database.settings_db import get_settings
 from database.trending_db import record_search, title_of
-from filterwords import apply_filter_words
+from filterwords import apply_filter_words, find_words
 from linkcheck import has_link
 from poster import fetch_poster_for_results
 from spellcheck import fuzzy_alternatives, fuzzy_correct, suggest_titles
@@ -37,7 +37,7 @@ from strings import (
     SEASON_MENU_TXT, SEASON_BTN, SEASON_ALL_BTN, RELAXED_NOTE_TXT, RELAXED_AVAILABLE_TXT,
     TITLE_PICK_TXT, TITLE_MORE_BTN, TITLE_MORE_HEADER_TXT, ALT_BTN, ALT_HEADER_TXT,
     REQUEST_BTN_TXT, REQUEST_NOT_CONFIGURED_TXT, REQUEST_SENT_TXT,
-    MAINTENANCE_TXT, EMPTY_QUERY_TXT,
+    MAINTENANCE_TXT, EMPTY_QUERY_TXT, ADULT_QUERY_TXT, ADULT_BOT_BTN,
     PM_SEARCH_OFF_TXT, PM_SEARCH_OFF_BTN,
 )
 
@@ -1032,6 +1032,22 @@ async def handle_search(bot, message, from_deep_link: bool = False):
     if not results and emptied:
         asyncio.create_task(_schedule_delete(status, 0))
         await message.reply_text(EMPTY_QUERY_TXT, quote=True)
+        return
+
+    # Nothing found, and the query has an adult word: this bot is for movies / series /
+    # anime only. (A real title that holds such a word, "Sex And The City", is found above
+    # and never reaches this.) Skips typo fixing, suggestions and request buttons.
+    if not results and find_words(typed, settings.get("adult_words")):
+        _log("adult")
+        text = ADULT_QUERY_TXT.format(
+            mention=message.from_user.mention if message.from_user else "there")
+        autodelete = settings["query_autodelete_enabled"]
+        if autodelete:
+            text += QUERY_AUTODELETE_NOTE.format(duration=format_duration(settings["query_autodelete_seconds"]))
+        status = await _status_update(
+            status, text, InlineKeyboardMarkup([[InlineKeyboardButton(ADULT_BOT_BTN, url=ADULT_BOT_URL)]]))
+        if autodelete:
+            asyncio.create_task(_schedule_delete(status, settings["query_autodelete_seconds"]))
         return
 
     if results:

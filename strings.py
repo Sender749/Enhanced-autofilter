@@ -18,6 +18,7 @@ settings) — tap/open one and I'll send it to you here in PM.
 /add_premium, /remove_premium — manage premium users
 /set_shortener, /set_verify_time, /set_tutorial — verification setup
 /set_filterword, /remove_filterword — manage ignored search words
+/adultwords, /set_adultword, /remove_adultword — manage adult-search words
 """
 
 NOT_FOUND_TXT = "❌ No results found for <b>{query}</b>."
@@ -308,6 +309,38 @@ LINK_NOT_ALLOWED_TXT = "🚫 {mention}, sending link is not allowed."
 MAINTENANCE_TXT = "🛠 <b>Bot is under maintenance.</b>\n\nPlease try again later."
 AUTOFILTER_INFO_TXT = "Turn the autofilter ON or OFF. While it is OFF the bot doesn't search and replies that it is under maintenance."
 EMPTY_QUERY_TXT = "❌ Please send a movie / series name to search."
+
+# ── Adult-search words ───────────────────────────────────────────────────────
+ADULT_QUERY_TXT = (
+    "🔞 <b>Hey {mention}!</b>\n\n"
+    "This bot is only for <b>movies, series, TV shows and anime</b>.\n\n"
+    "If you want adult content, please use our adult bot 👇"
+)
+ADULT_BOT_BTN = "🔞 Adult Bot"
+ADULT_WEB_NOTE = "This app is only for movies, series, TV shows and anime."
+ADULTWORDS_LIST_TXT = "🔞 <b>Adult words</b> ({count})\n\nA search with one of these words that finds no file shows the adult-bot message:\n\n{words}"
+ADULTWORDS_EMPTY_TXT = "ℹ️ No adult words are set."
+SET_ADULTWORD_USAGE = (
+    "Usage: <code>/set_adultword word1, word2, some phrase</code>\n\n"
+    "Separate multiple words / phrases with a comma. A search that contains one of them "
+    "and finds no file shows the adult-bot message."
+)
+SET_ADULTWORD_OK = (
+    "✅ <b>Adult words updated</b>\n\n"
+    "➕ Added: {added}\n"
+    "↔️ Already set: {existing}\n\n"
+    "Total: <b>{total}</b>"
+)
+REMOVE_ADULTWORD_USAGE = (
+    "Usage: <code>/remove_adultword word1, some phrase</code>\n\n"
+    "Separate multiple words / phrases with a comma. See all with /adultwords."
+)
+REMOVE_ADULTWORD_OK = (
+    "✅ <b>Adult words updated</b>\n\n"
+    "🗑 Removed: {removed}\n"
+    "❓ Not found: {missing}\n\n"
+    "Total: <b>{total}</b>"
+)
 
 # ── Filter words ─────────────────────────────────────────────────────────────
 FILTERWORDS_LIST_TXT = "🚫 <b>Filter words</b> ({count})\n\nThese words are ignored in every search:\n\n{words}"

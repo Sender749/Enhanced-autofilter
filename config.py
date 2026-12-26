@@ -40,6 +40,7 @@ COLLECTION_NAME = os.environ.get("COLLECTION_NAME", "navex")
 ENABLE_PM_SEARCH = _bool("ENABLE_PM_SEARCH", True)
 RESULTS_PER_PAGE = int(os.environ.get("RESULTS_PER_PAGE", "8"))
 MOVIE_GROUP_LINK = os.environ.get("MOVIE_GROUP_LINK", "https://t.me/Navex_Movies")
+ADULT_BOT_URL = os.environ.get("ADULT_BOT_URL", "https://t.me/Reload_adultbot")  # where adult searches are sent
 WELCOME_VIDEO = os.environ.get("WELCOME_VIDEO", "BAACAgUAAxkBAALem2rErmTjC-uPtJfuD-7q6np6lBWIAAJ1FQACyBhRVjH6nRmO9C86HgQ").strip()
 RESTART_NOTIFY = _bool("RESTART_NOTIFY", True)
 SUGGESTION_TIMEOUT = int(os.environ.get("SUGGESTION_TIMEOUT", "120"))  # seconds

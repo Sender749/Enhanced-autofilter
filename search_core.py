@@ -30,7 +30,8 @@ from database.filters_db import (
     search_files, search_title,
 )
 from database.settings_db import get_settings
-from filterwords import apply_filter_words
+from filterwords import apply_filter_words, find_words
+from strings import ADULT_WEB_NOTE
 from spellcheck import fuzzy_alternatives, fuzzy_correct, suggest_titles
 from titleindex import buttons_for, files_for_button, inside_buttons
 
@@ -83,6 +84,11 @@ async def resolve(query: str, settings: dict | None = None) -> dict:
 
     if not results and emptied:
         out["mode"] = "empty"
+        return out
+
+    # Same rule as the bot: nothing found + an adult word -> "movies/series/anime only".
+    if not results and find_words(typed, settings.get("adult_words")):
+        out.update(mode="adult", note=ADULT_WEB_NOTE)
         return out
 
     if results:

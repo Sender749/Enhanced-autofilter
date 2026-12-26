@@ -29,3 +29,14 @@ def apply_filter_words(query: str, words: list) -> str:
         pattern = r"(?<![A-Za-z0-9])" + r"\s+".join(re.escape(p) for p in word.split()) + r"(?![A-Za-z0-9])"
         cleaned = re.sub(pattern, " ", cleaned, flags=re.IGNORECASE)
     return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
+def find_words(query: str, words: list) -> list:
+    """The words/phrases from `words` that appear in `query` (same matching as
+    apply_filter_words: case-insensitive, whole word, phrases ignore spacing)."""
+    found = []
+    for word in words or []:
+        pattern = r"(?<![A-Za-z0-9])" + r"\s+".join(re.escape(p) for p in word.split()) + r"(?![A-Za-z0-9])"
+        if re.search(pattern, query or "", flags=re.IGNORECASE):
+            found.append(word)
+    return found

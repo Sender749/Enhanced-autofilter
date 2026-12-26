@@ -44,6 +44,7 @@ OUTCOMES = {
     "related": "only related titles offered",
     "suggested": "only outside suggestions offered",
     "none": "nothing found",
+    "adult": "adult-content word, sent to the adult bot",
 }
 MISSED = {"related", "suggested", "none"}
 

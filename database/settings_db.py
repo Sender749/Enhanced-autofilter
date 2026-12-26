@@ -65,6 +65,14 @@ DEFAULTS = {
     "pm_filter_enabled": ENABLE_PM_SEARCH,
     "welcome_enabled": True,      # video welcome when someone joins a group
     "filter_words": [],           # words/phrases dropped from every search query
+    # A query with one of these words that finds no file gets the "this bot is only for
+    # movies/series/anime" message + the adult bot button. Admins edit the list with
+    # /set_adultword and /remove_adultword.
+    "adult_words": [
+        "xxx", "xnxx", "xvideos", "pornhub", "porn", "porno", "sex", "sexy", "sexx",
+        "sex video", "sex videos", "mms", "viral", "viral video", "viral videos",
+        "nude", "nudes", "nsfw", "blue film", "bf video", "18+", "adult", "onlyfans", "erotic",
+    ],
     # ── AI learning (plugins/learn.py) — all adjustable from /settings -> AI Learning
     "ai_learning_enabled": True,   # master switch: False = observe nothing, suggest nothing
     "ai_learn_retry": True,        # learn from "searched again and it worked"
